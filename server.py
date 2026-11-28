@@ -1,0 +1,236 @@
+"""Lightweight local HTTP server with SSE token streaming for the Mini-LLM Web UI."""
+
+from __future__ import annotations
+
+import argparse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import time
+from urllib.parse import urlparse
+
+import torch
+
+from src.model import load_checkpoint
+
+
+class ModelRegistry:
+    """Discovers .pt checkpoints on disk and caches loaded models by filename + mtime."""
+
+    def __init__(self, checkpoints_dir: Path, device: str = "cpu") -> None:
+        self.checkpoints_dir = checkpoints_dir
+        self.device = device
+        self._cache: dict[str, tuple[float, object, object, dict]] = {}
+
+    def list_models(self) -> list[dict]:
+        """Scan checkpoints/*.pt and return metadata for the Web UI selector."""
+        if not self.checkpoints_dir.exists():
+            return []
+
+        models: list[dict] = []
+        for path in sorted(self.checkpoints_dir.glob("*.pt")):
+            try:
+                _, _, meta = self.get_model(path.name)
+            except Exception as exc:  # noqa: BLE001 - surface corrupt/incompatible checkpoints safely
+                models.append(
+                    {
+                        "id": path.name,
+                        "name": f"{path.stem} (load error)",
+                        "model_type": "unknown",
+                        "metrics": {},
+                        "vocab_size": 0,
+                        "error": str(exc),
+                    }
+                )
+                continue
+
+            models.append(
+                {
+                    "id": path.name,
+                    "name": meta["step_name"],
+                    "model_type": meta["model_type"],
+                    "metrics": meta["metrics"],
+                    "vocab_size": meta["vocab_size"],
+                }
+            )
+
+        # Show trained models before untrained ones when both exist.
+        models.sort(key=lambda m: ("untrained" in m["id"].lower(), m["id"]))
+        return models
+
+    def get_model(self, model_id: str) -> tuple[object, object, dict]:
+        """Load a checkpoint by filename, refreshing the cache if the file changed."""
+        safe_name = Path(model_id).name
+        if safe_name != model_id or not safe_name.endswith(".pt"):
+            raise ValueError(f"Invalid model id: {model_id}")
+
+        path = self.checkpoints_dir / safe_name
+        if not path.is_file():
+            raise FileNotFoundError(f"Checkpoint not found: {safe_name}")
+
+        mtime = path.stat().st_mtime
+        cached = self._cache.get(safe_name)
+        if cached is not None and cached[0] == mtime:
+            return cached[1], cached[2], cached[3]
+
+        model, tokenizer, meta = load_checkpoint(path, device=self.device)
+        self._cache[safe_name] = (mtime, model, tokenizer, meta)
+        return model, tokenizer, meta
+
+
+def format_token_display(token: str) -> str:
+    """Make whitespace tokens visible in the Next-Token Probabilities inspector."""
+    if token == "\n":
+        return "↵"
+    if token == " ":
+        return "␣"
+    if token == "\t":
+        return "⇥"
+    return token
+
+
+def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequestHandler]:
+    """Bind the checkpoint registry and web root into a request handler class."""
+
+    class ChatRequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: object) -> None:
+            # Keep server output concise while still logging requests.
+            print(f"[server] {self.address_string()} - {format % args}")
+
+        def _send_json(self, status: HTTPStatus, payload: dict) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_sse(self, event: str, data: dict) -> bool:
+            """Write a single Server-Sent Event frame; return False if client disconnected."""
+            frame = f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")
+            try:
+                self.wfile.write(frame)
+                self.wfile.flush()
+                return True
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return False
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+
+            if parsed.path in ("/", "/index.html"):
+                index_path = web_dir / "index.html"
+                if not index_path.is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "web/index.html not found"})
+                    return
+                body = index_path.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed.path == "/api/models":
+                self._send_json(HTTPStatus.OK, {"models": registry.list_models()})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/chat":
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                return
+
+            try:
+                raw_body = self.rfile.read(content_length)
+                req = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
+                return
+
+            model_id = str(req.get("model_id", "")).strip()
+            prompt = str(req.get("prompt", ""))
+            max_tokens = max(1, min(int(req.get("max_tokens", 150)), 1000))
+            temperature = max(0.05, min(float(req.get("temperature", 1.0)), 3.0))
+
+            try:
+                model, tokenizer, _ = registry.get_model(model_id)
+            except (ValueError, FileNotFoundError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            prompt_ids = tokenizer.encode(prompt)
+            if not prompt_ids:
+                # Seed with token 0 if prompt is empty or contains only out-of-vocab chars.
+                prompt_ids = [0]
+
+            idx = torch.tensor([prompt_ids], dtype=torch.long, device=registry.device)
+            top_probs = model.next_token_probs(idx, temperature=temperature, top_k=5)
+            top_tokens = [
+                {
+                    "token": tokenizer.decode([token_id]),
+                    "display": format_token_display(tokenizer.decode([token_id])),
+                    "prob": round(prob, 4),
+                }
+                for token_id, prob in top_probs
+            ]
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            if not self._send_sse("probs", {"top_tokens": top_tokens}):
+                return
+
+            tokens_generated = 0
+            for token_id in model.generate_stream(
+                idx, max_new_tokens=max_tokens, temperature=temperature
+            ):
+                piece = tokenizer.decode([token_id])
+                if not self._send_sse("token", {"text": piece}):
+                    return
+                tokens_generated += 1
+                time.sleep(0.012)
+
+            self._send_sse("done", {"tokens_generated": tokens_generated})
+
+    return ChatRequestHandler
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Serve the Mini-LLM Web Chat UI")
+    parser.add_argument("--host", type=str, default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--checkpoints", type=Path, default=Path("checkpoints"))
+    parser.add_argument("--web-dir", type=Path, default=Path("web"))
+    args = parser.parse_args()
+
+    registry = ModelRegistry(checkpoints_dir=args.checkpoints, device="cpu")
+    handler = make_handler(registry=registry, web_dir=args.web_dir)
+    server = ThreadingHTTPServer((args.host, args.port), handler)
+    print(f"Mini-LLM Web UI running at http://{args.host}:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down server...")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

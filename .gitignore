@@ -1,0 +1,17 @@
+# Virtual environment
+.venv/
+venv/
+
+# Model checkpoints & datasets
+checkpoints/*.pt
+data/
+
+# Python & Jupyter caches
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+
+# OS files
+.DS_Store
+Thumbs.db

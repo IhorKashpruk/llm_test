@@ -1,0 +1,99 @@
+# Mini-LLM From Scratch
+
+Build your own LLM step by step — from a tiny Bigram baseline up to a modern Transformer assistant — with a local ChatGPT/Claude/Gemini-style Web UI from **Step 1** and a Google Colab training setup for larger models later.
+
+---
+
+## Roadmap & Progress Checklist
+
+### Already Implemented (Foundation)
+- [x] **Local Web Chat UI** (`server.py`, `web/index.html`) — streaming token output (SSE), checkpoint switcher, temperature & max-tokens controls, and live next-token probability inspector
+- [x] **Google Colab Notebook** (`notebooks/colab_train.ipynb`) — GPU training workflow to generate `.pt` checkpoints and load them locally
+
+### Phase 1: Foundations — Next-Token Prediction
+- [x] **Step 1 — Project Setup & Bigram Language Model**
+  - Character tokenizer (`src/tokenizer.py`), Bigram embedding lookup model (`src/model.py`), training loop (`src/train.py`) on TinyShakespeare
+  - Checkpoints: `step1_bigram_untrained.pt`, `step1_bigram_trained.pt`
+- [ ] **Step 2 — Self-Attention from Scratch**
+  - Scaled dot-product attention ($Q, K, V$), causal masking, and Multi-Head Attention (`CausalSelfAttention`, `MultiHeadAttention`)
+  - Unit tests for causal masking + attention weight inspection
+- [ ] **Step 3 — Full GPT-Style Transformer (Pre-training v1)**
+  - Residual connections, LayerNorm, MLP blocks, positional embeddings, LR warmup + cosine decay, and top-k / top-p sampling
+  - Train coherent Shakespeare-style dialogue (`MiniGPT`)
+
+### Phase 2: Modern LLM Upgrades (Llama / Gemini / Claude Style)
+- [ ] **Step 4 — Byte-Pair Encoding (BPE) Tokenizer**
+  - Subword BPE tokenizer from scratch with special tokens (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|eos|>`)
+- [ ] **Step 5 — Modern Architecture & Fast Inference**
+  - Upgrade to **RMSNorm**, **RoPE** (Rotary Positional Embeddings), **SwiGLU**, and **KV Caching** for fast streaming
+- [ ] **Step 6 — Mini Pre-training on Real English**
+  - Train a larger base model on **TinyStories** (great fit for Google Colab GPU) with gradient accumulation & mixed precision
+
+### Phase 3: Turning a Base Model into an Assistant
+- [ ] **Step 7 — Supervised Fine-Tuning (SFT)**
+  - Chat template formatting and assistant-only loss masking so the model answers questions instead of just autocompleting text
+- [ ] **Step 8 — Alignment with DPO (Direct Preference Optimization)**
+  - From-scratch DPO loss on `(prompt, chosen, rejected)` preference pairs
+- [ ] **Step 9 — Full Assistant Web Chat Upgrade**
+  - Multi-turn conversation history, context-window management, system prompts, and base vs. SFT vs. DPO comparison in the Web UI
+
+---
+
+## Checkpoints & Milestones
+
+Every training run saves self-contained `.pt` checkpoints (weights + tokenizer + metrics) into `checkpoints/`. Drop any checkpoint from local training or Google Colab into `checkpoints/` and click **Refresh** in the Web UI sidebar.
+
+| Checkpoint | Step | Status | Notes |
+| --- | --- | --- | --- |
+| `checkpoints/step1_bigram_untrained.pt` | Step 1 | Implemented | Baseline random weights (~`4.76` val loss) |
+| `checkpoints/step1_bigram_trained.pt` | Step 1 | Implemented | Trained 3,000 steps on TinyShakespeare (~`2.48` val loss) |
+| `checkpoints/step2_attention_trained.pt` | Step 2 | Planned | Single/multi-head causal self-attention |
+| `checkpoints/step3_minigpt_trained.pt` | Step 3 | Planned | Full decoder-only Transformer on TinyShakespeare |
+| `checkpoints/step6_tinystories_base.pt` | Step 6 | Planned | Modern LLM (RoPE/RMSNorm/SwiGLU) pre-trained on English stories |
+| `checkpoints/step7_sft_assistant.pt` | Step 7 | Planned | Instruction/chat fine-tuned assistant |
+| `checkpoints/step8_dpo_assistant.pt` | Step 8 | Planned | Preference-aligned assistant |
+
+---
+
+## Project Layout
+
+```text
+llm_test/
+├── data/                    # Training datasets (TinyShakespeare, etc.)
+├── checkpoints/             # Saved .pt checkpoints (local or from Colab)
+├── notebooks/
+│   └── colab_train.ipynb    # GPU training notebook for Google Colab
+├── src/
+│   ├── tokenizer.py         # Step 1: CharTokenizer (later: BPE)
+│   ├── model.py             # Step 1: BigramLanguageModel (later: GPT -> Modern LLM)
+│   └── train.py             # Device-agnostic training loop
+├── web/
+│   └── index.html           # Dark-mode Web Chat UI
+├── server.py                # Local HTTP + SSE streaming server
+└── requirements.txt
+```
+
+---
+
+## Quickstart (Local)
+
+1. **Train Step 1** (saves both untrained and trained checkpoints into `checkpoints/`):
+   ```powershell
+   .\.venv\Scripts\python.exe -m src.train
+   ```
+
+2. **Start the Web Chat UI**:
+   ```powershell
+   .\.venv\Scripts\python.exe server.py
+   ```
+   Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser.
+   Switch between **Step 1: Bigram (Untrained)** and **Step 1: Bigram (Trained)** in the sidebar to compare outputs and inspect **Next-Token Probabilities**.
+
+---
+
+## Training on Google Colab (for Later / Larger Models)
+
+1. Open [notebooks/colab_train.ipynb](notebooks/colab_train.ipynb) in Google Colab and switch to a GPU runtime (**Runtime -> Change runtime type**).
+2. Run training (`!python -m src.train ...`).
+3. Download the generated `.pt` checkpoint and place it in your local `checkpoints/` folder.
+4. Click **Refresh** in the Web UI sidebar — the new checkpoint appears automatically without restarting `server.py`.
