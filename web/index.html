@@ -313,6 +313,50 @@
       font-size: 0.76rem;
     }
 
+    /* Attention weights chip strip */
+    .attn-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .attn-controls select {
+      width: auto;
+      padding: 4px 8px;
+      font-size: 0.78rem;
+    }
+
+    .attn-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      min-height: 44px;
+      align-content: flex-start;
+    }
+
+    .attn-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      padding: 3px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      cursor: default;
+      user-select: none;
+    }
+
+    .attn-chip.is-query {
+      border-color: var(--brand-accent);
+      box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35);
+    }
+
+    .attn-caption {
+      margin: 0;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+
     /* Main chat column */
     .main {
       display: flex;
@@ -567,7 +611,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Step 1</span>
+        <span class="badge">Steps 1–2</span>
       </div>
 
       <section class="panel">
@@ -624,12 +668,24 @@
           <p class="probs-empty">Send a prompt to inspect the top 5 predicted next tokens.</p>
         </div>
       </section>
+
+      <section class="panel">
+        <div class="attn-controls">
+          <h2 class="panel-title">Attention Weights</h2>
+          <label for="attn-head-select" class="visually-hidden">Select attention head</label>
+          <select id="attn-head-select" hidden></select>
+        </div>
+        <div class="attn-strip" id="attn-strip">
+          <p class="probs-empty">Send a prompt to see which tokens the last character attends to.</p>
+        </div>
+        <p class="attn-caption" id="attn-caption" hidden>Brighter blue = higher weight from the final prompt token.</p>
+      </section>
     </aside>
 
     <main class="main">
       <header class="banner">
-        <div class="banner-text">
-          <strong>Step 1 Base Model (Autocomplete mode)</strong> — type any text and watch the model predict what comes next.
+        <div class="banner-text" id="banner-text">
+          <strong>Base Model (Autocomplete mode)</strong> — type any text and watch the model predict what comes next.
         </div>
       </header>
 
@@ -682,6 +738,10 @@
     const clearChatBtn = document.getElementById('clear-chat');
 
     const probsList = document.getElementById('probs-list');
+    const attnHeadSelect = document.getElementById('attn-head-select');
+    const attnStrip = document.getElementById('attn-strip');
+    const attnCaption = document.getElementById('attn-caption');
+    const bannerText = document.getElementById('banner-text');
     const messagesEl = document.getElementById('messages');
     const emptyState = document.getElementById('empty-state');
     const chatForm = document.getElementById('chat-form');
@@ -691,6 +751,7 @@
     const statusText = document.getElementById('status-text');
 
     let modelsCache = [];
+    let lastAttention = null;
     let abortController = null;
 
     function syncRangeFallback(slider) {
@@ -729,6 +790,12 @@
       statValLoss.textContent = metrics.val_loss ?? '-';
       statVocab.textContent = selected.vocab_size ?? '-';
       statSteps.textContent = metrics.steps ?? '-';
+
+      if (selected.model_type === 'attention') {
+        bannerText.innerHTML = '<strong>Step 2 Self-Attention (Autocomplete mode)</strong> — uses multi-head causal attention over earlier tokens in the context window.';
+      } else {
+        bannerText.innerHTML = '<strong>Step 1 Bigram (Autocomplete mode)</strong> — looks only at the single previous character to predict what comes next.';
+      }
     }
 
     async function loadModels() {
@@ -801,6 +868,66 @@
       }
     }
 
+    function renderAttentionStrip() {
+      attnStrip.innerHTML = '';
+      if (!lastAttention) {
+        attnHeadSelect.hidden = true;
+        attnCaption.hidden = true;
+        attnStrip.innerHTML = '<p class="probs-empty">Send a prompt to see which tokens the last character attends to.</p>';
+        return;
+      }
+      if (!lastAttention.supported) {
+        attnHeadSelect.hidden = true;
+        attnCaption.hidden = true;
+        attnStrip.innerHTML = '<p class="probs-empty">Bigram has no attention. Switch to a Step 2 checkpoint to see what tokens the model attends to.</p>';
+        return;
+      }
+
+      const headChoice = attnHeadSelect.value || 'avg';
+      const weights = headChoice === 'avg'
+        ? lastAttention.avg
+        : (lastAttention.heads[Number(headChoice)] || lastAttention.avg);
+      const maxWeight = Math.max(...weights, 1e-6);
+
+      lastAttention.tokens.forEach((disp, idx) => {
+        const w = weights[idx] ?? 0;
+        const intensity = Math.min(1, w / maxWeight);
+        const chip = document.createElement('span');
+        chip.className = idx === lastAttention.tokens.length - 1 ? 'attn-chip is-query' : 'attn-chip';
+        chip.textContent = disp;
+        chip.style.backgroundColor = `rgba(59, 130, 246, ${(0.08 + intensity * 0.68).toFixed(3)})`;
+        const rawTok = lastAttention.raw_tokens?.[idx] ?? disp;
+        chip.title = `Token ${JSON.stringify(rawTok)} — weight ${(w * 100).toFixed(1)}%`;
+        attnStrip.appendChild(chip);
+      });
+      attnCaption.hidden = false;
+    }
+
+    function setAttentionData(payload) {
+      lastAttention = payload;
+      if (payload && payload.supported) {
+        const prev = attnHeadSelect.value;
+        attnHeadSelect.innerHTML = '';
+        const avgOpt = document.createElement('option');
+        avgOpt.value = 'avg';
+        avgOpt.textContent = 'Average';
+        attnHeadSelect.appendChild(avgOpt);
+        (payload.heads || []).forEach((_, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `Head ${idx + 1}`;
+          attnHeadSelect.appendChild(opt);
+        });
+        if (prev && Array.from(attnHeadSelect.options).some((o) => o.value === prev)) {
+          attnHeadSelect.value = prev;
+        }
+        attnHeadSelect.hidden = false;
+      }
+      renderAttentionStrip();
+    }
+
+    attnHeadSelect.addEventListener('change', renderAttentionStrip);
+
     function appendMessage(role, text, streaming = false) {
       if (emptyState && emptyState.parentElement) {
         emptyState.remove();
@@ -829,6 +956,7 @@
       messagesEl.innerHTML = '';
       messagesEl.appendChild(emptyState);
       probsList.innerHTML = '<p class="probs-empty">Send a prompt to inspect the top 5 predicted next tokens.</p>';
+      setAttentionData(null);
       statusText.textContent = 'Ready';
     });
 
@@ -935,6 +1063,8 @@
 
             if (eventName === 'probs') {
               renderProbs(payload.top_tokens);
+            } else if (eventName === 'attention') {
+              setAttentionData(payload);
             } else if (eventName === 'token') {
               assistantBubble.textContent += payload.text;
               messagesEl.scrollTop = messagesEl.scrollHeight;

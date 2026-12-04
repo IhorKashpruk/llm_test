@@ -7,6 +7,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import time
 from urllib.parse import urlparse
 
@@ -55,8 +56,14 @@ class ModelRegistry:
                 }
             )
 
-        # Show trained models before untrained ones when both exist.
-        models.sort(key=lambda m: ("untrained" in m["id"].lower(), m["id"]))
+        # Show trained models first, ordered from newest step to oldest.
+        def _sort_key(item: dict) -> tuple[bool, int, str]:
+            mid = item["id"].lower()
+            match = re.search(r"step(\d+)", mid)
+            step_num = int(match.group(1)) if match else 0
+            return ("untrained" in mid, -step_num, mid)
+
+        models.sort(key=_sort_key)
         return models
 
     def get_model(self, model_id: str) -> tuple[object, object, dict]:
@@ -195,6 +202,23 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             self.close_connection = True
 
             if not self._send_sse("probs", {"top_tokens": top_tokens}):
+                return
+
+            if hasattr(model, "attention_weights"):
+                attn = model.attention_weights(idx)
+                raw_tokens = [tokenizer.decode([tid]) for tid in attn["token_ids"]]
+                display_tokens = [format_token_display(tok) for tok in raw_tokens]
+                attn_payload = {
+                    "supported": True,
+                    "tokens": display_tokens,
+                    "raw_tokens": raw_tokens,
+                    "avg": attn["avg"],
+                    "heads": attn["heads"],
+                }
+            else:
+                attn_payload = {"supported": False}
+
+            if not self._send_sse("attention", attn_payload):
                 return
 
             tokens_generated = 0

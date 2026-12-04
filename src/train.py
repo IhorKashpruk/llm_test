@@ -1,4 +1,4 @@
-"""Device-agnostic training script for Step 1 (Bigram Language Model)."""
+"""Device-agnostic training script for Step 1 (Bigram) and Step 2 (Self-Attention)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import urllib.request
 
 import torch
 
-from src.model import BigramLanguageModel
+from src.model import AttentionLanguageModel, BaseLanguageModel, BigramLanguageModel
 from src.tokenizer import CharTokenizer
 
 TINY_SHAKESPEARE_URL = (
@@ -48,7 +48,7 @@ def get_batch(
 
 @torch.no_grad()
 def estimate_loss(
-    model: BigramLanguageModel,
+    model: BaseLanguageModel,
     splits: dict[str, torch.Tensor],
     batch_size: int,
     block_size: int,
@@ -71,8 +71,10 @@ def estimate_loss(
 
 def save_checkpoint(
     path: Path,
-    model: BigramLanguageModel,
+    model: BaseLanguageModel,
     tokenizer: CharTokenizer,
+    model_type: str,
+    config: dict,
     step_name: str,
     metrics: dict,
 ) -> None:
@@ -80,8 +82,8 @@ def save_checkpoint(
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "step_name": step_name,
-        "model_type": "bigram",
-        "config": {"vocab_size": tokenizer.vocab_size},
+        "model_type": model_type,
+        "config": config,
         "tokenizer": tokenizer.state_dict(),
         "model_state_dict": model.state_dict(),
         "metrics": metrics,
@@ -90,22 +92,49 @@ def save_checkpoint(
     print(f"Saved checkpoint: {path}")
 
 
+def build_model_and_config(args: argparse.Namespace, vocab_size: int) -> tuple[BaseLanguageModel, dict, str, str]:
+    """Instantiate the requested model architecture and checkpoint naming metadata."""
+    if args.model == "bigram":
+        config = {"vocab_size": vocab_size}
+        model: BaseLanguageModel = BigramLanguageModel(vocab_size=vocab_size)
+        return model, config, "step1_bigram", "Step 1: Bigram"
+
+    config = {
+        "vocab_size": vocab_size,
+        "n_embd": args.n_embd,
+        "n_head": args.n_head,
+        "block_size": args.block_size,
+        "dropout": args.dropout,
+    }
+    model = AttentionLanguageModel(**config)
+    return model, config, "step2_attention", "Step 2: Self-Attention"
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train Step 1 Bigram Language Model")
+    parser = argparse.ArgumentParser(description="Train Mini-LLM (Step 1 Bigram / Step 2 Self-Attention)")
+    parser.add_argument("--model", choices=["bigram", "attention"], default="bigram")
     parser.add_argument("--data", type=Path, default=Path("data/input.txt"))
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--block-size", type=int, default=8)
-    parser.add_argument("--lr", type=float, default=1e-2)
+    parser.add_argument("--block-size", type=int, default=None)
+    parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--n-embd", type=int, default=64)
+    parser.add_argument("--n-head", type=int, default=4)
+    parser.add_argument("--dropout", type=float, default=0.0)
     parser.add_argument("--eval-interval", type=int, default=500)
     parser.add_argument("--out-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default=None)
     args = parser.parse_args()
 
+    if args.block_size is None:
+        args.block_size = 8 if args.model == "bigram" else 64
+    if args.lr is None:
+        args.lr = 1e-2 if args.model == "bigram" else 3e-3
+
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
-    print(f"Using device: {device}")
+    print(f"Model: {args.model} | Device: {device} | Block size: {args.block_size} | LR: {args.lr}")
 
     text = ensure_dataset(args.data)
     tokenizer = CharTokenizer.from_text(text)
@@ -115,21 +144,23 @@ def main() -> None:
     n = int(0.9 * len(data_ids))
     splits = {"train": data_ids[:n], "val": data_ids[n:]}
 
-    model = BigramLanguageModel(vocab_size=tokenizer.vocab_size).to(device)
+    model, config, file_prefix, display_prefix = build_model_and_config(args, tokenizer.vocab_size)
+    model = model.to(device)
     param_count = sum(p.numel() for p in model.parameters())
     print(f"Model parameters: {param_count:,}")
 
-    # Evaluate and save the untrained baseline so you can compare it in the Web UI.
     init_losses = estimate_loss(model, splits, args.batch_size, args.block_size, device)
     print(
         f"step 0 (untrained): train loss {init_losses['train']:.4f}, "
         f"val loss {init_losses['val']:.4f}"
     )
     save_checkpoint(
-        args.out_dir / "step1_bigram_untrained.pt",
+        args.out_dir / f"{file_prefix}_untrained.pt",
         model,
         tokenizer,
-        step_name="Step 1: Bigram (Untrained)",
+        model_type=args.model,
+        config=config,
+        step_name=f"{display_prefix} (Untrained)",
         metrics={
             "train_loss": round(init_losses["train"], 4),
             "val_loss": round(init_losses["val"], 4),
@@ -156,10 +187,12 @@ def main() -> None:
 
     final_losses = estimate_loss(model, splits, args.batch_size, args.block_size, device)
     save_checkpoint(
-        args.out_dir / "step1_bigram_trained.pt",
+        args.out_dir / f"{file_prefix}_trained.pt",
         model,
         tokenizer,
-        step_name="Step 1: Bigram (Trained)",
+        model_type=args.model,
+        config=config,
+        step_name=f"{display_prefix} (Trained)",
         metrics={
             "train_loss": round(final_losses["train"], 4),
             "val_loss": round(final_losses["val"], 4),
