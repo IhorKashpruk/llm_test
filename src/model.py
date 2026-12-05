@@ -1,4 +1,4 @@
-"""Language model architectures (Step 1 Bigram, Step 2 Self-Attention, Step 3 MiniGPT) and checkpoint loader."""
+"""Language model architectures (Steps 1-5: Bigram, Attention, MiniGPT, ModernLLM) and loader."""
 
 from __future__ import annotations
 
@@ -378,6 +378,359 @@ class MiniGPT(BaseLanguageModel):
         }
 
 
+class RMSNorm(nn.Module):
+    """Root Mean Square Layer Normalization (used in Llama / Gemma / Qwen)."""
+
+    def __init__(self, dim: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps) * self.weight
+
+
+def precompute_rope_freqs(
+    head_size: int, max_seq_len: int, base: float = 10000.0, device: torch.device | None = None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Precompute cosine and sine rotation tables for Rotary Positional Embeddings (RoPE)."""
+    if head_size % 2 != 0:
+        raise ValueError(f"head_size ({head_size}) must be even for RoPE")
+    inv_freq = 1.0 / (
+        base ** (torch.arange(0, head_size, 2, dtype=torch.float32, device=device) / head_size)
+    )
+    positions = torch.arange(max_seq_len, dtype=torch.float32, device=device)
+    freqs = torch.outer(positions, inv_freq)
+    return freqs.cos(), freqs.sin()
+
+
+def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    """Apply rotary position embeddings to query or key tensor of shape (B, H, T, D)."""
+    x1 = x[..., 0::2]
+    x2 = x[..., 1::2]
+    c = cos.to(dtype=x.dtype, device=x.device).unsqueeze(0).unsqueeze(0)
+    s = sin.to(dtype=x.dtype, device=x.device).unsqueeze(0).unsqueeze(0)
+    out1 = x1 * c - x2 * s
+    out2 = x1 * s + x2 * c
+    return torch.stack((out1, out2), dim=-1).flatten(-2)
+
+
+class SwiGLU(nn.Module):
+    """SwiGLU gated MLP: w_down(SiLU(w_gate(x)) * w_up(x))."""
+
+    def __init__(
+        self, n_embd: int, hidden_dim: int | None = None, dropout: float = 0.0
+    ) -> None:
+        super().__init__()
+        if hidden_dim is None:
+            hidden_dim = ((int(8 * n_embd / 3) + 7) // 8) * 8
+        self.w_gate = nn.Linear(n_embd, hidden_dim, bias=False)
+        self.w_up = nn.Linear(n_embd, hidden_dim, bias=False)
+        self.w_down = nn.Linear(hidden_dim, n_embd, bias=False)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.dropout(self.w_down(F.silu(self.w_gate(x)) * self.w_up(x)))
+
+
+class ModernCausalAttention(nn.Module):
+    """Causal multi-head attention with RoPE and sliding KV-cache support."""
+
+    def __init__(
+        self, n_embd: int, n_head: int, block_size: int, dropout: float = 0.0
+    ) -> None:
+        super().__init__()
+        if n_embd % n_head != 0:
+            raise ValueError(f"n_embd ({n_embd}) must be divisible by n_head ({n_head})")
+        self.n_embd = n_embd
+        self.n_head = n_head
+        self.head_size = n_embd // n_head
+        self.block_size = block_size
+
+        self.query = nn.Linear(n_embd, n_embd, bias=False)
+        self.key = nn.Linear(n_embd, n_embd, bias=False)
+        self.value = nn.Linear(n_embd, n_embd, bias=False)
+        self.proj = nn.Linear(n_embd, n_embd, bias=False)
+        self.attn_dropout = nn.Dropout(dropout)
+        self.resid_dropout = nn.Dropout(dropout)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        rope_cos: torch.Tensor,
+        rope_sin: torch.Tensor,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        use_cache: bool = False,
+        return_weights: bool = False,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None, torch.Tensor | None]:
+        B, T, C = x.shape
+
+        q = self.query(x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
+        k = self.key(x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
+        v = self.value(x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
+
+        q = apply_rope(q, rope_cos, rope_sin)
+        k = apply_rope(k, rope_cos, rope_sin)
+
+        if past_kv is not None:
+            past_k, past_v = past_kv
+            k = torch.cat([past_k, k], dim=2)
+            v = torch.cat([past_v, v], dim=2)
+
+        if use_cache and k.size(2) > self.block_size:
+            k = k[:, :, -self.block_size :, :]
+            v = v[:, :, -self.block_size :, :]
+
+        total_k = k.size(2)
+        scores = (q @ k.transpose(-2, -1)) * (self.head_size ** -0.5)
+        if T > 1:
+            cache_past_len = total_k - T
+            q_pos = torch.arange(T, device=x.device).unsqueeze(1) + cache_past_len
+            k_pos = torch.arange(total_k, device=x.device).unsqueeze(0)
+            scores = scores.masked_fill(k_pos > q_pos, float("-inf"))
+
+        weights = F.softmax(scores, dim=-1)
+        out = (self.attn_dropout(weights) @ v).transpose(1, 2).contiguous().view(B, T, C)
+        out = self.resid_dropout(self.proj(out))
+
+        present_kv = (k, v) if use_cache else None
+        return out, present_kv, (weights if return_weights else None)
+
+
+class ModernBlock(nn.Module):
+    """Pre-RMSNorm Transformer block with RoPE attention and SwiGLU MLP."""
+
+    def __init__(
+        self, n_embd: int, n_head: int, block_size: int, dropout: float = 0.0
+    ) -> None:
+        super().__init__()
+        self.norm1 = RMSNorm(n_embd)
+        self.attn = ModernCausalAttention(
+            n_embd=n_embd, n_head=n_head, block_size=block_size, dropout=dropout
+        )
+        self.norm2 = RMSNorm(n_embd)
+        self.ffwd = SwiGLU(n_embd=n_embd, dropout=dropout)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        rope_cos: torch.Tensor,
+        rope_sin: torch.Tensor,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        use_cache: bool = False,
+        return_weights: bool = False,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None, torch.Tensor | None]:
+        attn_out, present_kv, weights = self.attn(
+            self.norm1(x),
+            rope_cos=rope_cos,
+            rope_sin=rope_sin,
+            past_kv=past_kv,
+            use_cache=use_cache,
+            return_weights=return_weights,
+        )
+        x = x + attn_out
+        x = x + self.ffwd(self.norm2(x))
+        return x, present_kv, weights
+
+
+class ModernLLM(BaseLanguageModel):
+    """Step 5: Modern decoder-only LLM (RMSNorm, RoPE, SwiGLU, and KV Caching)."""
+
+    def __init__(
+        self,
+        vocab_size: int,
+        n_embd: int = 64,
+        n_head: int = 4,
+        n_layer: int = 3,
+        block_size: int = 64,
+        dropout: float = 0.1,
+        rope_base: float = 10000.0,
+    ) -> None:
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.n_embd = n_embd
+        self.n_head = n_head
+        self.n_layer = n_layer
+        self.block_size = block_size
+        self.dropout = dropout
+        self.rope_base = rope_base
+
+        self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
+        self.emb_dropout = nn.Dropout(dropout)
+        self.blocks = nn.ModuleList(
+            [
+                ModernBlock(
+                    n_embd=n_embd, n_head=n_head, block_size=block_size, dropout=dropout
+                )
+                for _ in range(n_layer)
+            ]
+        )
+        self.norm_f = RMSNorm(n_embd)
+        self.lm_head = nn.Linear(n_embd, vocab_size, bias=False)
+
+        cos, sin = precompute_rope_freqs(n_embd // n_head, block_size * 2, base=rope_base)
+        self.register_buffer("rope_cos", cos, persistent=False)
+        self.register_buffer("rope_sin", sin, persistent=False)
+
+        self.apply(self._init_weights)
+
+    @staticmethod
+    def _init_weights(module: nn.Module) -> None:
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                torch.nn.init.zeros_(module.bias)
+
+    def _get_rope(
+        self, pos_offset: int, seq_len: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        needed = pos_offset + seq_len
+        if needed > self.rope_cos.size(0) or self.rope_cos.device != device:
+            new_len = max(needed, self.block_size * 2)
+            cos, sin = precompute_rope_freqs(
+                self.n_embd // self.n_head, new_len, base=self.rope_base, device=device
+            )
+            self.rope_cos = cos
+            self.rope_sin = sin
+        return (
+            self.rope_cos[pos_offset : pos_offset + seq_len],
+            self.rope_sin[pos_offset : pos_offset + seq_len],
+        )
+
+    def forward(
+        self,
+        idx: torch.Tensor,
+        targets: torch.Tensor | None = None,
+        past_kvs: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+        use_cache: bool = False,
+        pos_offset: int = 0,
+    ) -> tuple[torch.Tensor, torch.Tensor | None] | tuple[
+        torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]]
+    ]:
+        B, T = idx.shape
+        if not use_cache and T > self.block_size:
+            raise ValueError(f"Sequence length {T} exceeds block_size {self.block_size}")
+
+        rope_cos, rope_sin = self._get_rope(pos_offset, T, idx.device)
+        x = self.emb_dropout(self.token_embedding_table(idx))
+
+        present_kvs: list[tuple[torch.Tensor, torch.Tensor]] = []
+        for i, block in enumerate(self.blocks):
+            layer_past = past_kvs[i] if past_kvs is not None else None
+            x, present_kv, _ = block(
+                x, rope_cos=rope_cos, rope_sin=rope_sin, past_kv=layer_past, use_cache=use_cache
+            )
+            if use_cache and present_kv is not None:
+                present_kvs.append(present_kv)
+
+        logits = self.lm_head(self.norm_f(x))
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(B * T, self.vocab_size), targets.view(B * T))
+
+        if use_cache:
+            return logits, loss, present_kvs
+        return logits, loss
+
+    @torch.no_grad()
+    def attention_weights(self, idx: torch.Tensor, layer: int = -1) -> dict:
+        """Return per-head and averaged attention weights from the target ModernBlock."""
+        idx_cond = self._crop_context(idx)
+        _, T = idx_cond.shape
+        rope_cos, rope_sin = self._get_rope(0, T, idx_cond.device)
+        x = self.emb_dropout(self.token_embedding_table(idx_cond))
+
+        target_layer = layer % self.n_layer
+        captured_weights = None
+        for idx_layer, block in enumerate(self.blocks):
+            x, _, weights = block(
+                x,
+                rope_cos=rope_cos,
+                rope_sin=rope_sin,
+                return_weights=(idx_layer == target_layer),
+            )
+            if idx_layer == target_layer:
+                captured_weights = weights
+
+        assert captured_weights is not None
+        last_w = captured_weights[0, :, -1, :]
+        return {
+            "token_ids": idx_cond[0].tolist(),
+            "heads": [[round(float(v), 4) for v in row] for row in last_w.tolist()],
+            "avg": [round(float(v), 4) for v in last_w.mean(dim=0).tolist()],
+            "layer": target_layer,
+            "n_layer": self.n_layer,
+        }
+
+    @torch.no_grad()
+    def generate_stream(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int = 150,
+        temperature: float = 1.0,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        use_cache: bool = True,
+    ) -> Iterator[int]:
+        """Yield tokens using KV-cached incremental decoding (or uncached when use_cache=False)."""
+        if not use_cache:
+            yield from super().generate_stream(
+                idx,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+            )
+            return
+
+        if max_new_tokens <= 0:
+            return
+
+        temp = max(temperature, 1e-5)
+        idx_cond = self._crop_context(idx)
+        logits, _, past_kvs = self(idx_cond, use_cache=True, pos_offset=0)
+        pos = idx_cond.size(1)
+
+        for step in range(max_new_tokens):
+            last_logits = logits[:, -1, :] / temp
+            last_logits = filter_logits(last_logits, top_k=top_k, top_p=top_p)
+            probs = F.softmax(last_logits, dim=-1)
+            idx_next = torch.multinomial(probs, num_samples=1)
+            yield int(idx_next[0, 0].item())
+
+            if step + 1 < max_new_tokens:
+                logits, _, past_kvs = self(
+                    idx_next, past_kvs=past_kvs, use_cache=True, pos_offset=pos
+                )
+                pos += 1
+
+    @torch.no_grad()
+    def generate(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int = 150,
+        temperature: float = 1.0,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        use_cache: bool = True,
+    ) -> torch.Tensor:
+        """Generate max_new_tokens tokens with optional KV cache and return full sequence."""
+        tokens = list(
+            self.generate_stream(
+                idx,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                use_cache=use_cache,
+            )
+        )
+        if not tokens:
+            return idx
+        generated = torch.tensor([tokens], dtype=idx.dtype, device=idx.device)
+        return torch.cat((idx, generated), dim=1)
+
+
 def load_checkpoint(
     path: str | Path, device: str = "cpu"
 ) -> tuple[BaseLanguageModel, object, dict]:
@@ -408,6 +761,16 @@ def load_checkpoint(
             n_layer=config["n_layer"],
             block_size=config["block_size"],
             dropout=config.get("dropout", 0.0),
+        )
+    elif model_type == "modern":
+        model = ModernLLM(
+            vocab_size=vocab_size,
+            n_embd=config["n_embd"],
+            n_head=config["n_head"],
+            n_layer=config["n_layer"],
+            block_size=config["block_size"],
+            dropout=config.get("dropout", 0.0),
+            rope_base=config.get("rope_base", 10000.0),
         )
     else:
         raise ValueError(f"Unsupported model_type: {model_type}")

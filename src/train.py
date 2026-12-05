@@ -16,6 +16,7 @@ from src.model import (
     BaseLanguageModel,
     BigramLanguageModel,
     MiniGPT,
+    ModernLLM,
 )
 from src.tokenizer import BPETokenizer, CharTokenizer
 
@@ -144,6 +145,20 @@ def build_model_and_config(
         title = "Step 4: BPE Self-Attention" if is_bpe else "Step 2: Self-Attention"
         return model, config, prefix, title
 
+    if args.model == "gpt":
+        config = {
+            "vocab_size": vocab_size,
+            "n_embd": args.n_embd,
+            "n_head": args.n_head,
+            "n_layer": args.n_layer,
+            "block_size": args.block_size,
+            "dropout": args.dropout,
+        }
+        model = MiniGPT(**config)
+        prefix = "step4_bpe_minigpt" if is_bpe else "step3_minigpt"
+        title = "Step 4: BPE MiniGPT" if is_bpe else "Step 3: MiniGPT"
+        return model, config, prefix, title
+
     config = {
         "vocab_size": vocab_size,
         "n_embd": args.n_embd,
@@ -151,11 +166,10 @@ def build_model_and_config(
         "n_layer": args.n_layer,
         "block_size": args.block_size,
         "dropout": args.dropout,
+        "rope_base": 10000.0,
     }
-    model = MiniGPT(**config)
-    prefix = "step4_bpe_minigpt" if is_bpe else "step3_minigpt"
-    title = "Step 4: BPE MiniGPT" if is_bpe else "Step 3: MiniGPT"
-    return model, config, prefix, title
+    model = ModernLLM(**config)
+    return model, config, "step5_modern", "Step 5: Modern LLM"
 
 
 def main() -> None:
@@ -163,9 +177,9 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(
-        description="Train Mini-LLM (Step 1 Bigram / Step 2 Attention / Step 3 MiniGPT / Step 4 BPE)"
+        description="Train Mini-LLM (Bigram / Attention / MiniGPT / ModernLLM)"
     )
-    parser.add_argument("--model", choices=["bigram", "attention", "gpt"], default="bigram")
+    parser.add_argument("--model", choices=["bigram", "attention", "gpt", "modern"], default="bigram")
     parser.add_argument("--tokenizer", choices=["char", "bpe"], default="char")
     parser.add_argument("--vocab-size", type=int, default=512)
     parser.add_argument("--data", type=Path, default=Path("data/input.txt"))
@@ -190,13 +204,13 @@ def main() -> None:
     if args.block_size is None:
         args.block_size = 8 if args.model == "bigram" else 64
     if args.lr is None:
-        args.lr = {"bigram": 1e-2, "attention": 3e-3, "gpt": 2e-3}[args.model]
+        args.lr = {"bigram": 1e-2, "attention": 3e-3, "gpt": 2e-3, "modern": 2e-3}[args.model]
     if args.dropout is None:
-        args.dropout = 0.1 if args.model == "gpt" else 0.0
+        args.dropout = 0.1 if args.model in ("gpt", "modern") else 0.0
     if args.warmup_steps is None:
-        args.warmup_steps = min(100, args.steps // 10) if args.model == "gpt" else 0
+        args.warmup_steps = min(100, args.steps // 10) if args.model in ("gpt", "modern") else 0
     if args.min_lr is None:
-        args.min_lr = args.lr * 0.1 if args.model == "gpt" else args.lr
+        args.min_lr = args.lr * 0.1 if args.model in ("gpt", "modern") else args.lr
 
     torch.manual_seed(args.seed)
     device = pick_device(args.device)

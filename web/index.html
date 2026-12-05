@@ -611,7 +611,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Steps 1–4</span>
+        <span class="badge">Steps 1–5</span>
       </div>
 
       <section class="panel">
@@ -822,7 +822,9 @@
       statVocab.textContent = selected.vocab_size ?? '-';
       statSteps.textContent = metrics.steps ?? '-';
 
-      if (selected.tokenizer_type === 'bpe') {
+      if (selected.model_type === 'modern') {
+        bannerText.innerHTML = '<strong>Step 5 Modern LLM (Autocomplete mode)</strong> — RMSNorm, Rotary Positional Embeddings (RoPE), SwiGLU MLP, BPE subwords, and KV-cached inference.';
+      } else if (selected.tokenizer_type === 'bpe') {
         bannerText.innerHTML = '<strong>Step 4 BPE + MiniGPT (Autocomplete mode)</strong> — uses a byte-level subword tokenizer (any UTF-8 text + special chat tokens) with stacked Transformer blocks.';
       } else if (selected.model_type === 'gpt') {
         bannerText.innerHTML = '<strong>Step 3 MiniGPT (Autocomplete mode)</strong> — stacked Transformer blocks (LayerNorm, Causal Attention, GELU MLP, Residuals) trained on TinyShakespeare.';
@@ -1029,11 +1031,11 @@
       }
     });
 
-    function setGenerating(active) {
+    function setGenerating(active, finalStatus = 'Ready') {
       sendBtn.hidden = active;
       stopBtn.hidden = !active;
       modelSelect.disabled = active;
-      statusText.textContent = active ? 'Generating...' : 'Ready';
+      statusText.textContent = active ? 'Generating...' : finalStatus;
     }
 
     chatForm.addEventListener('submit', async (event) => {
@@ -1053,6 +1055,7 @@
 
       const assistantBubble = appendMessage('assistant', prompt, true);
       abortController = new AbortController();
+      let finalStatus = 'Ready';
       setGenerating(true);
 
       try {
@@ -1108,20 +1111,25 @@
             } else if (eventName === 'token') {
               assistantBubble.textContent += payload.text;
               messagesEl.scrollTop = messagesEl.scrollHeight;
+            } else if (eventName === 'done') {
+              if (payload.tokens_per_sec) {
+                const suffix = payload.kv_cache ? ' (KV cache)' : '';
+                finalStatus = `Ready · ${payload.tokens_per_sec} tok/s${suffix}`;
+              }
             }
           }
         }
       } catch (err) {
         if (err.name === 'AbortError') {
-          statusText.textContent = 'Stopped';
+          finalStatus = 'Stopped';
         } else {
           assistantBubble.textContent += `\n[Connection error: ${err.message}]`;
-          statusText.textContent = 'Error';
+          finalStatus = 'Error';
         }
       } finally {
         assistantBubble.classList.remove('streaming');
         abortController = null;
-        setGenerating(false);
+        setGenerating(false, finalStatus);
       }
     });
 

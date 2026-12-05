@@ -175,7 +175,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             top_p = float(raw_top_p) if raw_top_p is not None and 0.0 < float(raw_top_p) < 1.0 else None
 
             try:
-                model, tokenizer, _ = registry.get_model(model_id)
+                model, tokenizer, meta = registry.get_model(model_id)
             except (ValueError, FileNotFoundError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -231,13 +231,22 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             has_token_bytes = hasattr(tokenizer, "token_bytes")
 
             tokens_generated = 0
-            for token_id in model.generate_stream(
+            decode_elapsed = 0.0
+            stream = model.generate_stream(
                 idx,
                 max_new_tokens=max_tokens,
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
-            ):
+            )
+            while True:
+                t0 = time.perf_counter()
+                try:
+                    token_id = next(stream)
+                except StopIteration:
+                    break
+                decode_elapsed += time.perf_counter() - t0
+
                 if has_token_bytes:
                     piece = utf8_decoder.decode(tokenizer.token_bytes(token_id), final=False)
                 else:
@@ -252,7 +261,15 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 if tail and not self._send_sse("token", {"text": tail}):
                     return
 
-            self._send_sse("done", {"tokens_generated": tokens_generated})
+            tokens_per_sec = round(tokens_generated / max(decode_elapsed, 1e-6), 1)
+            self._send_sse(
+                "done",
+                {
+                    "tokens_generated": tokens_generated,
+                    "tokens_per_sec": tokens_per_sec,
+                    "kv_cache": meta.get("model_type") == "modern",
+                },
+            )
 
     return ChatRequestHandler
 

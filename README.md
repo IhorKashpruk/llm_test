@@ -27,8 +27,10 @@ Build your own LLM step by step — from a tiny Bigram baseline up to a modern T
   - Lossless byte-level subword BPE tokenizer from scratch (`BPETokenizer` in `src/tokenizer.py`) with special chat tokens (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|eos|>`)
   - Unit tests (`tests/test_bpe.py`) + Web UI subword token display & incremental UTF-8 streaming
   - Checkpoints: `step4_bpe_minigpt_untrained.pt`, `step4_bpe_minigpt_trained.pt` (`1.95` chars/token)
-- [ ] **Step 5 — Modern Architecture & Fast Inference**
-  - Upgrade to **RMSNorm**, **RoPE** (Rotary Positional Embeddings), **SwiGLU**, and **KV Caching** for fast streaming
+- [x] **Step 5 — Modern Architecture & Fast Inference**
+  - Upgraded to **RMSNorm**, **RoPE** (Rotary Positional Embeddings), **SwiGLU** (`ModernLLM`), and **KV Caching** (`use_cache=True` incremental decoding, `1.67x` faster on 60-token CPU generation)
+  - Unit tests (`tests/test_modern.py`) + Web UI `tok/s` speed readout
+  - Checkpoints: `step5_modern_untrained.pt`, `step5_modern_trained.pt` (`2.66` train / `3.02` val loss)
 - [ ] **Step 6 — Mini Pre-training on Real English**
   - Train a larger base model on **TinyStories** (great fit for Google Colab GPU) with gradient accumulation & mixed precision
 
@@ -56,6 +58,8 @@ Every training run saves self-contained `.pt` checkpoints (weights + tokenizer +
 | `checkpoints/step3_minigpt_trained.pt` | Step 3 | Implemented | Trained 2,000 steps on TinyShakespeare (`1.78` train / `1.91` val loss) |
 | `checkpoints/step4_bpe_minigpt_untrained.pt` | Step 4 | Implemented | Untrained BPE MiniGPT (`vocab_size=512`, `~6.25` val loss, `219,648` params) |
 | `checkpoints/step4_bpe_minigpt_trained.pt` | Step 4 | Implemented | Trained 2,000 steps with BPE (`1.95` chars/token, `3.02` train / `3.33` val loss; per-token loss is on a 512-token scale vs. 65-char) |
+| `checkpoints/step5_modern_untrained.pt` | Step 5 | Implemented | Untrained ModernLLM (RMSNorm/RoPE/SwiGLU, `~6.25` val loss, `216,512` params) |
+| `checkpoints/step5_modern_trained.pt` | Step 5 | Implemented | Trained 2,000 steps with BPE (`2.66` train / `3.02` val loss; `1.67x` KV-cache speedup) |
 | `checkpoints/step6_tinystories_base.pt` | Step 6 | Planned | Modern LLM (RoPE/RMSNorm/SwiGLU) pre-trained on English stories |
 | `checkpoints/step7_sft_assistant.pt` | Step 7 | Planned | Instruction/chat fine-tuned assistant |
 | `checkpoints/step8_dpo_assistant.pt` | Step 8 | Planned | Preference-aligned assistant |
@@ -72,12 +76,13 @@ llm_test/
 │   └── colab_train.ipynb    # GPU training notebook for Google Colab
 ├── src/
 │   ├── tokenizer.py         # Step 1: CharTokenizer -> Step 4: BPETokenizer
-│   ├── model.py             # Step 1: Bigram -> Step 2: Attention -> Step 3: MiniGPT (later: Modern LLM)
+│   ├── model.py             # Steps 1-5: Bigram -> Attention -> MiniGPT -> ModernLLM
 │   └── train.py             # Device-agnostic training loop with warmup + cosine LR
 ├── tests/
 │   ├── test_attention.py    # Causal masking & checkpoint unit tests
 │   ├── test_gpt.py          # MiniGPT, Top-K/Top-P & LR schedule unit tests
-│   └── test_bpe.py          # Byte-level BPE & special token unit tests
+│   ├── test_bpe.py          # Byte-level BPE & special token unit tests
+│   └── test_modern.py       # RMSNorm, RoPE, SwiGLU & KV-cache exactness tests
 ├── web/
 │   └── index.html           # Dark-mode Web Chat UI
 ├── server.py                # Local HTTP + SSE streaming server
@@ -94,6 +99,7 @@ llm_test/
    .\.venv\Scripts\python.exe -m src.train --model attention --steps 2500
    .\.venv\Scripts\python.exe -m src.train --model gpt --steps 2000
    .\.venv\Scripts\python.exe -m src.train --model gpt --tokenizer bpe --vocab-size 512 --steps 2000
+   .\.venv\Scripts\python.exe -m src.train --model modern --tokenizer bpe --vocab-size 512 --steps 2000
    ```
 
 2. **Run Unit Tests**:
