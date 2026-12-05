@@ -57,7 +57,7 @@
 
     .app-shell {
       display: grid;
-      grid-template-columns: 310px 1fr;
+      grid-template-columns: 320px 1fr;
       height: 100dvh;
       overflow: hidden;
     }
@@ -66,10 +66,10 @@
     .sidebar {
       background: var(--bg-sidebar);
       border-right: 1px solid var(--border-subtle);
-      padding: 18px 16px;
+      padding: 16px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
       overflow-y: auto;
       scrollbar-width: thin;
       scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -145,25 +145,35 @@
       color: var(--brand-accent);
     }
 
-    select, button, textarea {
+    select, button, textarea, input {
       font: inherit;
       color: inherit;
     }
 
-    select {
+    select, .sys-textarea {
       width: 100%;
       padding: 8px 10px;
       border-radius: 8px;
       border: 1px solid var(--border-subtle);
       background: var(--bg-page);
       color: var(--text-primary);
+    }
+
+    select {
       cursor: pointer;
+    }
+
+    .sys-textarea {
+      resize: vertical;
+      min-height: 56px;
+      font-size: 0.82rem;
+      line-height: 1.4;
     }
 
     select:focus-visible,
     button:focus-visible,
     textarea:focus-visible,
-    input[type="range"]:focus-visible {
+    input:focus-visible {
       outline: 2px solid var(--brand-accent);
       outline-offset: 2px;
     }
@@ -171,6 +181,13 @@
     input[type="range"] {
       width: 100%;
       cursor: pointer;
+    }
+
+    progress {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      overflow: hidden;
     }
 
     @supports not (accent-color: var(--brand-accent)) {
@@ -211,6 +228,25 @@
         background-color: var(--brand-accent);
         height: 6px;
         border-radius: 4px;
+      }
+      progress {
+        -webkit-appearance: none;
+        -moz-appearance: none;
+        appearance: none;
+        border: none;
+        background: #334155;
+      }
+      progress::-webkit-progress-bar {
+        background-color: #334155;
+        border-radius: 999px;
+      }
+      progress::-webkit-progress-value {
+        background-color: var(--brand-accent);
+        border-radius: 999px;
+      }
+      progress::-moz-progress-bar {
+        background-color: var(--brand-accent);
+        border-radius: 999px;
       }
     }
 
@@ -259,12 +295,18 @@
       font-size: 0.75rem;
     }
 
+    .context-meta {
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
     /* Next-token probability bars */
     .probs-list {
       display: flex;
       flex-direction: column;
       gap: 7px;
-      min-height: 112px;
+      min-height: 100px;
     }
 
     .probs-empty {
@@ -357,7 +399,7 @@
       color: var(--text-muted);
     }
 
-    /* Main chat column */
+    /* Main column + Accessible Tablist */
     .main {
       display: flex;
       flex-direction: column;
@@ -366,25 +408,80 @@
     }
 
     .banner {
-      padding: 12px 24px;
+      padding: 10px 24px;
       border-bottom: 1px solid var(--border-subtle);
       background: rgba(19, 24, 35, 0.75);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 16px;
       flex-wrap: wrap;
     }
 
     .banner-text {
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       color: var(--text-secondary);
+      flex: 1;
+      min-width: 240px;
     }
 
     .banner-text strong {
       color: var(--text-primary);
     }
 
+    .tablist {
+      display: flex;
+      overflow-x: auto;
+      gap: 4px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    [role="tab"] {
+      position: relative;
+      flex: none;
+      background: transparent;
+      border: none;
+      padding: 8px 14px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+
+    [role="tab"]:hover {
+      color: var(--text-primary);
+    }
+
+    [role="tab"][aria-selected="true"] {
+      color: var(--brand-accent);
+    }
+
+    [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--brand-accent);
+    }
+
+    .tabpanel-stack {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .tabpanel-inner {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    [role="tabpanel"][hidden] {
+      display: none;
+    }
+
+    /* Chat View */
     .messages {
       flex: 1;
       overflow-y: auto;
@@ -398,7 +495,7 @@
 
     .empty-state {
       margin: auto;
-      max-width: 560px;
+      max-width: 600px;
       text-align: center;
       color: var(--text-secondary);
     }
@@ -570,21 +667,138 @@
       justify-content: space-between;
     }
 
+    /* Side-by-Side Compare View */
+    .compare-wrap {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      max-width: 1120px;
+      width: 100%;
+      margin-inline: auto;
+    }
+
+    .compare-controls {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .compare-checklist {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .compare-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-page);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+
+    .compare-form {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .compare-form input[type="text"] {
+      flex: 1;
+      background: var(--bg-page);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 0.92rem;
+    }
+
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+
+    .compare-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .compare-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .compare-card-title {
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+
+    .stage-pill {
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      color: var(--brand-accent);
+      background: rgba(96, 165, 250, 0.12);
+    }
+
+    .compare-output {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: var(--bg-page);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 10px;
+      min-height: 72px;
+    }
+
+    .compare-meta {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
     @supports not (scrollbar-color: auto) {
-      .sidebar, .messages {
+      .sidebar, .messages, .compare-wrap {
         scrollbar-width: auto;
       }
       .sidebar::-webkit-scrollbar,
-      .messages::-webkit-scrollbar {
+      .messages::-webkit-scrollbar,
+      .compare-wrap::-webkit-scrollbar {
         width: 10px;
       }
       .sidebar::-webkit-scrollbar-thumb,
-      .messages::-webkit-scrollbar-thumb {
+      .messages::-webkit-scrollbar-thumb,
+      .compare-wrap::-webkit-scrollbar-thumb {
         background: var(--scrollbar-thumb);
         border-radius: 999px;
       }
       .sidebar::-webkit-scrollbar-track,
-      .messages::-webkit-scrollbar-track {
+      .messages::-webkit-scrollbar-track,
+      .compare-wrap::-webkit-scrollbar-track {
         background: var(--scrollbar-track);
       }
     }
@@ -611,7 +825,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Steps 1–8</span>
+        <span class="badge">Steps 1–9</span>
       </div>
 
       <section class="panel">
@@ -648,27 +862,43 @@
       </section>
 
       <section class="panel">
+        <h2 class="panel-title">Assistant &amp; Context</h2>
+        <div class="field">
+          <label for="system-prompt" class="field-row">System Prompt</label>
+          <textarea id="system-prompt" class="sys-textarea">You are a helpful assistant.</textarea>
+        </div>
+        <div class="field">
+          <div class="field-row">
+            <label for="context-progress">Context Window</label>
+            <span class="field-value" id="context-val">0 / 64</span>
+          </div>
+          <progress id="context-progress" max="64" value="0">0%</progress>
+          <span class="context-meta" id="context-turns">0 turns kept · 0 dropped</span>
+        </div>
+      </section>
+
+      <section class="panel">
         <h2 class="panel-title">Sampling</h2>
         <div class="field">
           <div class="field-row">
             <label for="temperature">Temperature</label>
-            <span class="field-value" id="temperature-val">1.00</span>
+            <span class="field-value" id="temperature-val">0.40</span>
           </div>
-          <input type="range" id="temperature" min="0.1" max="2.0" step="0.05" value="1.0">
+          <input type="range" id="temperature" min="0.1" max="2.0" step="0.05" value="0.4">
         </div>
         <div class="field">
           <div class="field-row">
             <label for="top-k">Top-K</label>
-            <span class="field-value" id="top-k-val">Off</span>
+            <span class="field-value" id="top-k-val">20</span>
           </div>
-          <input type="range" id="top-k" min="0" max="65" step="1" value="0">
+          <input type="range" id="top-k" min="0" max="65" step="1" value="20">
         </div>
         <div class="field">
           <div class="field-row">
             <label for="top-p">Top-P (Nucleus)</label>
-            <span class="field-value" id="top-p-val">1.00</span>
+            <span class="field-value" id="top-p-val">0.90</span>
           </div>
-          <input type="range" id="top-p" min="0.1" max="1.0" step="0.05" value="1.0">
+          <input type="range" id="top-p" min="0.1" max="1.0" step="0.05" value="0.9">
         </div>
         <div class="field">
           <div class="field-row">
@@ -694,7 +924,7 @@
           <select id="attn-head-select" hidden></select>
         </div>
         <div class="attn-strip" id="attn-strip">
-          <p class="probs-empty">Send a prompt to see which tokens the last character attends to.</p>
+          <p class="probs-empty">Send a prompt to see which tokens the last token attends to.</p>
         </div>
         <p class="attn-caption" id="attn-caption" hidden>Brighter blue = higher weight from the final prompt token.</p>
       </section>
@@ -703,42 +933,73 @@
     <main class="main">
       <header class="banner">
         <div class="banner-text" id="banner-text">
-          <strong>Base Model (Autocomplete mode)</strong> — type any text and watch the model predict what comes next.
+          <strong>Mini-LLM Playground</strong> — chat multi-turn or compare models side by side.
+        </div>
+        <div class="tablist" role="tablist" aria-label="Workspace view">
+          <button type="button" role="tab" id="tab-chat" aria-selected="true" tabindex="0">Chat</button>
+          <button type="button" role="tab" id="tab-compare" aria-selected="false" tabindex="-1">Compare</button>
         </div>
       </header>
 
-      <div class="messages" id="messages" aria-live="polite">
-        <div class="empty-state" id="empty-state">
-          <h2>Compare Untrained vs. Trained</h2>
-          <p>
-            A Bigram model only looks at the single most recent character to predict the next one.
-            Try the same prompt on <strong>Untrained</strong> and <strong>Trained</strong> checkpoints in the sidebar!
-          </p>
-          <div class="suggestions">
-            <button type="button" class="suggestion-btn" data-prompt="What is a rainbow?">What is a rainbow?</button>
-            <button type="button" class="suggestion-btn" data-prompt="What is a ball?">What is a ball?</button>
-            <button type="button" class="suggestion-btn" data-prompt="Hello!">Hello!</button>
-            <button type="button" class="suggestion-btn" data-prompt="Once upon a time, there was a little girl named Lily. ">Once upon a time, Lily...</button>
-            <button type="button" class="suggestion-btn" data-prompt="ROMEO:&#10;">ROMEO:</button>
+      <div class="tabpanel-stack">
+        <section id="panel-chat" class="tabpanel-inner" role="tabpanel" aria-labelledby="tab-chat">
+          <div class="messages" id="messages" aria-live="polite">
+            <div class="empty-state" id="empty-state">
+              <h2>From Random Noise to Aligned Assistant</h2>
+              <p>
+                Chat across multiple turns using <strong>Step 7 (SFT)</strong> or <strong>Step 8 (DPO)</strong>,
+                or switch to <strong>Compare</strong> to run Base, SFT, and DPO side by side!
+              </p>
+              <div class="suggestions">
+                <button type="button" class="suggestion-btn" data-prompt="Hello!">Hello!</button>
+                <button type="button" class="suggestion-btn" data-prompt="What is a rainbow?">What is a rainbow?</button>
+                <button type="button" class="suggestion-btn" data-prompt="What color is the sky?">What color is the sky?</button>
+                <button type="button" class="suggestion-btn" data-prompt="Once upon a time, there was a little girl named Lily. ">Once upon a time, Lily...</button>
+                <button type="button" class="suggestion-btn" data-prompt="ROMEO:&#10;">ROMEO:</button>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      <div class="composer-wrap">
-        <form class="composer" id="chat-form">
-          <label for="chat-input" class="visually-hidden">Prompt text</label>
-          <textarea
-            id="chat-input"
-            rows="1"
-            placeholder="Type a prompt to complete (e.g., ROMEO:)..."
-          ></textarea>
-          <button type="button" id="stop-btn" class="btn-stop" hidden>Stop</button>
-          <button type="submit" id="send-btn" class="btn-primary">Send</button>
-        </form>
-        <div class="composer-hint">
-          <span>Enter to send · Shift+Enter for newline</span>
-          <span id="status-text">Ready</span>
-        </div>
+          <div class="composer-wrap">
+            <form class="composer" id="chat-form">
+              <label for="chat-input" class="visually-hidden">Prompt text</label>
+              <textarea
+                id="chat-input"
+                rows="1"
+                placeholder="Type a message or prompt..."
+              ></textarea>
+              <button type="button" id="stop-btn" class="btn-stop" hidden>Stop</button>
+              <button type="submit" id="send-btn" class="btn-primary">Send</button>
+            </form>
+            <div class="composer-hint">
+              <span>Enter to send · Shift+Enter for newline · Multi-turn memory enabled in Chat mode</span>
+              <span id="status-text">Ready</span>
+            </div>
+          </div>
+        </section>
+
+        <section id="panel-compare" class="tabpanel-inner" role="tabpanel" aria-labelledby="tab-compare" hidden>
+          <div class="compare-wrap">
+            <div class="compare-controls">
+              <div class="panel-header">
+                <h2 class="panel-title">Select up to 4 Checkpoints to Compare</h2>
+              </div>
+              <div class="compare-checklist" id="compare-checklist"></div>
+              <form class="compare-form" id="compare-form">
+                <label for="compare-input" class="visually-hidden">Comparison prompt</label>
+                <input type="text" id="compare-input" value="What color is the sky?" placeholder="Enter a prompt to test across models...">
+                <button type="submit" id="compare-btn" class="btn-primary">Compare</button>
+              </form>
+              <div class="suggestions" style="justify-content: flex-start;">
+                <button type="button" class="suggestion-btn compare-preset" data-prompt="Hello!">Hello!</button>
+                <button type="button" class="suggestion-btn compare-preset" data-prompt="What color is the sky?">What color is the sky?</button>
+                <button type="button" class="suggestion-btn compare-preset" data-prompt="Tell me a short story about a cat.">Story about a cat</button>
+                <button type="button" class="suggestion-btn compare-preset" data-prompt="What is a rainbow?">What is a rainbow?</button>
+              </div>
+            </div>
+            <div class="compare-grid" id="compare-grid"></div>
+          </div>
+        </section>
       </div>
     </main>
   </div>
@@ -752,6 +1013,11 @@
     const statValPpl = document.getElementById('stat-val-ppl');
     const statVocab = document.getElementById('stat-vocab');
     const statSteps = document.getElementById('stat-steps');
+
+    const systemPromptInput = document.getElementById('system-prompt');
+    const contextProgress = document.getElementById('context-progress');
+    const contextVal = document.getElementById('context-val');
+    const contextTurns = document.getElementById('context-turns');
 
     const tempInput = document.getElementById('temperature');
     const tempVal = document.getElementById('temperature-val');
@@ -768,6 +1034,12 @@
     const attnStrip = document.getElementById('attn-strip');
     const attnCaption = document.getElementById('attn-caption');
     const bannerText = document.getElementById('banner-text');
+
+    const tabChat = document.getElementById('tab-chat');
+    const tabCompare = document.getElementById('tab-compare');
+    const panelChat = document.getElementById('panel-chat');
+    const panelCompare = document.getElementById('panel-compare');
+
     const messagesEl = document.getElementById('messages');
     const emptyState = document.getElementById('empty-state');
     const chatForm = document.getElementById('chat-form');
@@ -776,9 +1048,43 @@
     const stopBtn = document.getElementById('stop-btn');
     const statusText = document.getElementById('status-text');
 
+    const compareChecklist = document.getElementById('compare-checklist');
+    const compareForm = document.getElementById('compare-form');
+    const compareInput = document.getElementById('compare-input');
+    const compareBtn = document.getElementById('compare-btn');
+    const compareGrid = document.getElementById('compare-grid');
+
     let modelsCache = [];
+    let chatHistory = [];
     let lastAttention = null;
     let abortController = null;
+
+    // Accessible Tabs with roving tabindex and ArrowLeft/ArrowRight navigation
+    const tabs = [tabChat, tabCompare];
+    const panels = [panelChat, panelCompare];
+
+    function activateTab(index, moveFocus = false) {
+      tabs.forEach((tab, i) => {
+        const selected = i === index;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        panels[i].hidden = !selected;
+        if (selected && moveFocus) {
+          tab.focus();
+        }
+      });
+    }
+
+    tabs.forEach((tab, i) => {
+      tab.addEventListener('click', () => activateTab(i, false));
+      tab.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const next = e.key === 'ArrowRight' ? (i + 1) % tabs.length : (i - 1 + tabs.length) % tabs.length;
+          activateTab(next, true);
+        }
+      });
+    });
 
     function syncRangeFallback(slider) {
       if (!CSS.supports('accent-color', 'auto')) {
@@ -815,6 +1121,17 @@
     syncRangeFallback(topPInput);
     syncRangeFallback(maxTokensInput);
 
+    function updateContextMeter(info) {
+      const maxCtx = Math.max(1, Number(info?.block_size || 64));
+      const used = Math.min(maxCtx, Number(info?.prompt_tokens || 0));
+      contextProgress.max = maxCtx;
+      contextProgress.value = used;
+      contextVal.textContent = `${used} / ${maxCtx}`;
+      const kept = info?.turns_kept ?? 0;
+      const dropped = info?.turns_dropped ?? 0;
+      contextTurns.textContent = `${kept} turns kept · ${dropped} dropped`;
+    }
+
     function updateModelStats() {
       const selected = modelsCache.find((m) => m.id === modelSelect.value);
       if (!selected) {
@@ -838,24 +1155,48 @@
       }
       statVocab.textContent = selected.vocab_size ?? '-';
       statSteps.textContent = metrics.steps ?? '-';
+      updateContextMeter({ block_size: selected.block_size || 64, prompt_tokens: 0, turns_kept: 0, turns_dropped: 0 });
 
       if (selected.stage === 'dpo') {
-        bannerText.innerHTML = '<strong>Step 8 DPO Assistant (Aligned Chat mode)</strong> — aligned via Direct Preference Optimization on <code>(chosen, rejected)</code> pairs to prefer accurate, helpful replies.';
+        bannerText.innerHTML = '<strong>Step 8 DPO Assistant (Multi-turn Chat mode)</strong> — aligned via Direct Preference Optimization on <code>(chosen, rejected)</code> pairs.';
       } else if (selected.chat_mode) {
-        bannerText.innerHTML = '<strong>Step 7 SFT Assistant (Chat mode)</strong> — fine-tuned with <code>&lt;|user|&gt;</code> / <code>&lt;|assistant|&gt;</code> templates and assistant-only loss masking.';
+        bannerText.innerHTML = '<strong>Step 7 SFT Assistant (Multi-turn Chat mode)</strong> — fine-tuned with <code>&lt;|user|&gt;</code> / <code>&lt;|assistant|&gt;</code> templates and assistant-only loss masking.';
       } else if (metrics.dataset === 'tinystories') {
-        bannerText.innerHTML = '<strong>Step 6 TinyStories Base (Autocomplete mode)</strong> — Modern LLM (RMSNorm, RoPE, SwiGLU, BPE, KV cache) pre-trained on real English short stories.';
+        bannerText.innerHTML = '<strong>Step 6 TinyStories Base (Autocomplete mode)</strong> — Modern LLM (RMSNorm, RoPE, SwiGLU, BPE, KV cache) pre-trained on English short stories.';
       } else if (selected.model_type === 'modern') {
-        bannerText.innerHTML = '<strong>Step 5 Modern LLM (Autocomplete mode)</strong> — RMSNorm, Rotary Positional Embeddings (RoPE), SwiGLU MLP, BPE subwords, and KV-cached inference.';
+        bannerText.innerHTML = '<strong>Step 5 Modern LLM (Autocomplete mode)</strong> — RMSNorm, RoPE, SwiGLU MLP, BPE subwords, and KV-cached inference.';
       } else if (selected.tokenizer_type === 'bpe') {
-        bannerText.innerHTML = '<strong>Step 4 BPE + MiniGPT (Autocomplete mode)</strong> — uses a byte-level subword tokenizer (any UTF-8 text + special chat tokens) with stacked Transformer blocks.';
+        bannerText.innerHTML = '<strong>Step 4 BPE + MiniGPT (Autocomplete mode)</strong> — byte-level subword tokenizer with stacked Transformer blocks.';
       } else if (selected.model_type === 'gpt') {
-        bannerText.innerHTML = '<strong>Step 3 MiniGPT (Autocomplete mode)</strong> — stacked Transformer blocks (LayerNorm, Causal Attention, GELU MLP, Residuals) trained on TinyShakespeare.';
+        bannerText.innerHTML = '<strong>Step 3 MiniGPT (Autocomplete mode)</strong> — stacked Transformer blocks trained on TinyShakespeare.';
       } else if (selected.model_type === 'attention') {
-        bannerText.innerHTML = '<strong>Step 2 Self-Attention (Autocomplete mode)</strong> — uses multi-head causal attention over earlier tokens in the context window.';
+        bannerText.innerHTML = '<strong>Step 2 Self-Attention (Autocomplete mode)</strong> — multi-head causal attention over earlier tokens.';
       } else {
-        bannerText.innerHTML = '<strong>Step 1 Bigram (Autocomplete mode)</strong> — looks only at the single previous character to predict what comes next.';
+        bannerText.innerHTML = '<strong>Step 1 Bigram (Autocomplete mode)</strong> — looks only at the single previous character.';
       }
+    }
+
+    function renderCompareChecklist() {
+      const prevChecked = new Set(
+        Array.from(compareChecklist.querySelectorAll('input:checked')).map((el) => el.value)
+      );
+      compareChecklist.innerHTML = '';
+
+      const defaultIds = new Set(['step8_dpo_assistant.pt', 'step7_sft_assistant.pt', 'step6_tinystories_base.pt']);
+      modelsCache.forEach((m, idx) => {
+        const label = document.createElement('label');
+        label.className = 'compare-check';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = m.id;
+        cb.checked = prevChecked.size > 0
+          ? prevChecked.has(m.id)
+          : (defaultIds.has(m.id) || (prevChecked.size === 0 && !modelsCache.some((x) => defaultIds.has(x.id)) && idx < 3));
+        const span = document.createElement('span');
+        span.textContent = m.name;
+        label.append(cb, span);
+        compareChecklist.appendChild(label);
+      });
     }
 
     async function loadModels() {
@@ -885,13 +1226,31 @@
           sendBtn.disabled = false;
         }
         updateModelStats();
+        renderCompareChecklist();
       } catch (err) {
         statusText.textContent = 'Failed to load models';
       }
     }
 
-    modelSelect.addEventListener('change', updateModelStats);
+    function resetChatConversation() {
+      if (abortController) {
+        abortController.abort();
+      }
+      chatHistory = [];
+      messagesEl.innerHTML = '';
+      messagesEl.appendChild(emptyState);
+      probsList.innerHTML = '<p class="probs-empty">Send a prompt to inspect the top 5 predicted next tokens.</p>';
+      setAttentionData(null);
+      updateModelStats();
+      statusText.textContent = 'Ready';
+    }
+
+    modelSelect.addEventListener('change', () => {
+      chatHistory = [];
+      updateModelStats();
+    });
     refreshModelsBtn.addEventListener('click', loadModels);
+    clearChatBtn.addEventListener('click', resetChatConversation);
 
     function renderProbs(topTokens) {
       probsList.innerHTML = '';
@@ -933,13 +1292,13 @@
       if (!lastAttention) {
         attnHeadSelect.hidden = true;
         attnCaption.hidden = true;
-        attnStrip.innerHTML = '<p class="probs-empty">Send a prompt to see which tokens the last character attends to.</p>';
+        attnStrip.innerHTML = '<p class="probs-empty">Send a prompt to see which tokens the last token attends to.</p>';
         return;
       }
       if (!lastAttention.supported) {
         attnHeadSelect.hidden = true;
         attnCaption.hidden = true;
-        attnStrip.innerHTML = '<p class="probs-empty">Bigram has no attention. Switch to a Step 2 checkpoint to see what tokens the model attends to.</p>';
+        attnStrip.innerHTML = '<p class="probs-empty">Bigram has no attention. Switch to a Step 2+ checkpoint to inspect attention.</p>';
         return;
       }
 
@@ -1012,22 +1371,18 @@
       return bubble;
     }
 
-    clearChatBtn.addEventListener('click', () => {
-      if (abortController) {
-        abortController.abort();
-      }
-      messagesEl.innerHTML = '';
-      messagesEl.appendChild(emptyState);
-      probsList.innerHTML = '<p class="probs-empty">Send a prompt to inspect the top 5 predicted next tokens.</p>';
-      setAttentionData(null);
-      statusText.textContent = 'Ready';
-    });
-
-    document.querySelectorAll('.suggestion-btn').forEach((btn) => {
+    document.querySelectorAll('.suggestion-btn:not(.compare-preset)').forEach((btn) => {
       btn.addEventListener('click', () => {
         chatInput.value = btn.dataset.prompt || '';
         chatInput.focus();
         chatForm.requestSubmit();
+      });
+    });
+
+    document.querySelectorAll('.compare-preset').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        compareInput.value = btn.dataset.prompt || '';
+        compareForm.requestSubmit();
       });
     });
 
@@ -1079,7 +1434,12 @@
       chatInput.value = '';
       autoResizeTextarea();
 
+      if (isChatMode) {
+        chatHistory.push({ role: 'user', content: prompt });
+      }
+
       const assistantBubble = appendMessage('assistant', isChatMode ? '' : prompt, true);
+      let generatedReply = '';
       abortController = new AbortController();
       let finalStatus = 'Ready';
       setGenerating(true);
@@ -1091,6 +1451,8 @@
           body: JSON.stringify({
             model_id: modelId,
             prompt,
+            messages: isChatMode ? chatHistory : undefined,
+            system_prompt: systemPromptInput.value,
             max_tokens: Number(maxTokensInput.value),
             temperature: Number(tempInput.value),
             top_k: Number(topKInput.value) || null,
@@ -1134,7 +1496,10 @@
               renderProbs(payload.top_tokens);
             } else if (eventName === 'attention') {
               setAttentionData(payload);
+            } else if (eventName === 'context') {
+              updateContextMeter(payload);
             } else if (eventName === 'token') {
+              generatedReply += payload.text;
               assistantBubble.textContent += payload.text;
               messagesEl.scrollTop = messagesEl.scrollHeight;
             } else if (eventName === 'done') {
@@ -1145,9 +1510,16 @@
             }
           }
         }
+
+        if (isChatMode && generatedReply) {
+          chatHistory.push({ role: 'assistant', content: generatedReply });
+        }
       } catch (err) {
         if (err.name === 'AbortError') {
           finalStatus = 'Stopped';
+          if (isChatMode && generatedReply) {
+            chatHistory.push({ role: 'assistant', content: generatedReply });
+          }
         } else {
           assistantBubble.textContent += `\n[Connection error: ${err.message}]`;
           finalStatus = 'Error';
@@ -1156,6 +1528,67 @@
         assistantBubble.classList.remove('streaming');
         abortController = null;
         setGenerating(false, finalStatus);
+      }
+    });
+
+    compareForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const selectedIds = Array.from(compareChecklist.querySelectorAll('input:checked')).map((el) => el.value);
+      if (selectedIds.length === 0) {
+        compareGrid.innerHTML = '<p class="probs-empty">Select at least one checkpoint above.</p>';
+        return;
+      }
+
+      compareBtn.disabled = true;
+      compareBtn.textContent = 'Running...';
+      try {
+        const res = await fetch('/api/compare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model_ids: selectedIds.slice(0, 4),
+            prompt: compareInput.value,
+            system_prompt: systemPromptInput.value,
+            max_tokens: Math.min(Number(maxTokensInput.value), 160),
+            temperature: Number(tempInput.value),
+            top_k: Number(topKInput.value) || null,
+            top_p: Number(topPInput.value),
+          }),
+        });
+        const data = await res.json();
+        compareGrid.innerHTML = '';
+        for (const item of data.results || []) {
+          const card = document.createElement('article');
+          card.className = 'compare-card';
+
+          const head = document.createElement('div');
+          head.className = 'compare-card-head';
+          const title = document.createElement('span');
+          title.className = 'compare-card-title';
+          title.textContent = item.name || item.model_id;
+          const pill = document.createElement('span');
+          pill.className = 'stage-pill';
+          pill.textContent = item.stage || 'pretrain';
+          head.append(title, pill);
+
+          const pre = document.createElement('pre');
+          pre.className = 'compare-output';
+          pre.textContent = item.error ? `Error: ${item.error}` : item.output;
+
+          const meta = document.createElement('div');
+          meta.className = 'compare-meta';
+          meta.textContent = item.error
+            ? 'Failed'
+            : `${item.chat_mode ? 'Chat mode' : 'Autocomplete'} · ${item.tokens_generated} tok · ${item.tokens_per_sec} tok/s`;
+
+          card.append(head, pre, meta);
+          compareGrid.appendChild(card);
+        }
+      } catch (err) {
+        compareGrid.innerHTML = `<p class="probs-empty">Compare error: ${err.message}</p>`;
+      } finally {
+        compareBtn.disabled = false;
+        compareBtn.textContent = 'Compare';
       }
     });
 

@@ -69,3 +69,78 @@ def encode_sft_example(
         y.extend([IGNORE_INDEX] * pad_len)
 
     return x, y
+
+
+def build_chat_prompt_ids(
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    tokenizer: object,
+    block_size: int,
+) -> tuple[list[int], dict[str, int]]:
+    """Build prompt IDs for multi-turn chat, dropping oldest turns to fit block_size."""
+    specials = getattr(tokenizer, "special_tokens", None)
+    if not specials:
+        raise ValueError("Multi-turn chat requires a tokenizer with special chat tokens")
+
+    sys_header = specials["<|system|>"]
+    assistant_header = specials["<|assistant|>"]
+    eos_id = specials["<|eos|>"]
+
+    clean_sys = system_prompt.strip()
+    sys_ids = (
+        [sys_header] + tokenizer.encode(clean_sys, allow_special=False) if clean_sys else []
+    )
+
+    conv_turns = [m for m in messages if m.get("role") in ("user", "assistant")]
+    if not conv_turns:
+        prompt_ids = (sys_ids + [assistant_header])[-block_size:]
+        return prompt_ids, {
+            "prompt_tokens": len(prompt_ids),
+            "block_size": block_size,
+            "turns_kept": 0,
+            "turns_dropped": 0,
+        }
+
+    encoded_turns: list[list[int]] = []
+    for msg in conv_turns:
+        role = msg["role"]
+        toks = [specials[f"<|{role}|>"]] + tokenizer.encode(
+            msg.get("content", ""), allow_special=False
+        )
+        if role == "assistant":
+            toks.append(eos_id)
+        encoded_turns.append(toks)
+
+    latest = encoded_turns[-1]
+    if len(sys_ids) + len(latest) + 1 > block_size:
+        avail_for_latest = block_size - len(sys_ids) - 1
+        if avail_for_latest > 0:
+            prompt_ids = sys_ids + latest[-avail_for_latest:] + [assistant_header]
+        else:
+            prompt_ids = (latest + [assistant_header])[-(block_size - 1) :]
+            if len(prompt_ids) < block_size and prompt_ids[-1] != assistant_header:
+                prompt_ids.append(assistant_header)
+            if prompt_ids[-1] != assistant_header:
+                prompt_ids = prompt_ids[-(block_size - 1) :] + [assistant_header]
+        turns_kept = 1
+        turns_dropped = len(encoded_turns) - 1
+    else:
+        selected = [latest]
+        used = len(sys_ids) + len(latest) + 1
+        for turn_ids in reversed(encoded_turns[:-1]):
+            if used + len(turn_ids) <= block_size:
+                selected.append(turn_ids)
+                used += len(turn_ids)
+            else:
+                break
+        selected.reverse()
+        prompt_ids = sys_ids + [tid for t in selected for tid in t] + [assistant_header]
+        turns_kept = len(selected)
+        turns_dropped = len(encoded_turns) - turns_kept
+
+    return prompt_ids, {
+        "prompt_tokens": len(prompt_ids),
+        "block_size": block_size,
+        "turns_kept": turns_kept,
+        "turns_dropped": turns_dropped,
+    }

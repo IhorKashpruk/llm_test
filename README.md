@@ -45,8 +45,9 @@ Build your own LLM step by step — from a tiny Bigram baseline up to a modern T
   - From-scratch DPO + NLL anchor loss (`sequence_logprobs_and_nll`, `dpo_loss` in `src/dpo.py`) with frozen reference model on `80` `(prompt, chosen, rejected)` preference pairs (`src/dpo_data.py`)
   - Unit tests (`tests/test_dpo.py`) + Web UI `Pref Acc` stat & aligned DPO mode
   - Checkpoint: `step8_dpo_assistant.pt` (`0.6931 -> 0.5276` val DPO loss, `75%` val pref accuracy, `+0.591` margin at best step `80`)
-- [ ] **Step 9 — Full Assistant Web Chat Upgrade**
-  - Multi-turn conversation history, context-window management, system prompts, and base vs. SFT vs. DPO comparison in the Web UI
+- [x] **Step 9 — Full Assistant Web Chat Upgrade**
+  - Multi-turn conversation history (`build_chat_prompt_ids` in `src/chat_format.py`), live **Context Window** meter (`<progress>` + turns kept/dropped), editable **System Prompt**, and side-by-side **Compare** tab (`POST /api/compare`) for Base vs. SFT vs. DPO
+  - Unit tests (`tests/test_chat_app.py`) + accessible tabbed Web UI (`web/index.html`)
 
 ---
 
@@ -97,9 +98,10 @@ llm_test/
 │   ├── test_modern.py       # RMSNorm, RoPE, SwiGLU & KV-cache exactness tests
 │   ├── test_pretrain.py     # Gradient accumulation, perplexity & EOS unit tests
 │   ├── test_sft.py          # Chat template & assistant-only loss masking tests
-│   └── test_dpo.py          # DPO loss, NLL anchor & preference masking tests
+│   ├── test_dpo.py          # DPO loss, NLL anchor & preference masking tests
+│   └── test_chat_app.py     # Multi-turn history truncation & system prompt tests
 ├── web/
-│   └── index.html           # Dark-mode Web Chat UI
+│   └── index.html           # Dark-mode Web Chat UI (Chat + Compare tabs)
 ├── server.py                # Local HTTP + SSE streaming server
 └── requirements.txt
 ```
@@ -129,8 +131,9 @@ llm_test/
    ```powershell
    .\.venv\Scripts\python.exe server.py
    ```
-   Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser.
-   Switch between **Step 1: Bigram** and **Step 2: Self-Attention** in the sidebar to compare outputs, **Next-Token Probabilities**, and per-head **Attention Weights**.
+   Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser:
+   - **Chat tab:** Multi-turn conversation memory (in SFT/DPO Chat mode), editable **System Prompt**, live **Context Window** token/turn meter, **Next-Token Probabilities**, and per-head **Attention Weights**.
+   - **Compare tab:** Run up to 4 checkpoints side by side (e.g., Base vs. SFT vs. DPO) on the same prompt.
 
 ---
 

@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import torch
 
-from src.chat_format import DEFAULT_SYSTEM_PROMPT, format_conversation
+from src.chat_format import DEFAULT_SYSTEM_PROMPT, build_chat_prompt_ids, format_conversation
 from src.model import load_checkpoint
 
 
@@ -56,6 +56,7 @@ class ModelRegistry:
                     "tokenizer_type": meta.get("tokenizer_type", "char"),
                     "stage": meta.get("metrics", {}).get("stage", "pretrain"),
                     "chat_mode": bool(meta.get("metrics", {}).get("chat_mode", False)),
+                    "block_size": int(meta.get("config", {}).get("block_size") or 1),
                     "metrics": meta["metrics"],
                     "vocab_size": meta["vocab_size"],
                 }
@@ -151,7 +152,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
-            if parsed.path != "/api/chat":
+            if parsed.path not in ("/api/chat", "/api/compare"):
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
 
@@ -168,8 +169,13 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid JSON body"})
                 return
 
+            if parsed.path == "/api/compare":
+                self._handle_compare(req)
+                return
+
             model_id = str(req.get("model_id", "")).strip()
             prompt = str(req.get("prompt", ""))
+            raw_messages = req.get("messages")
             max_tokens = max(1, min(int(req.get("max_tokens", 150)), 1000))
             temperature = max(0.05, min(float(req.get("temperature", 1.0)), 3.0))
             raw_top_k = req.get("top_k")
@@ -183,22 +189,29 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
+            block_size = int(meta.get("config", {}).get("block_size") or 1)
             is_chat_mode = bool(meta.get("metrics", {}).get("chat_mode", False))
             if is_chat_mode:
                 system_prompt = str(req.get("system_prompt") or DEFAULT_SYSTEM_PROMPT)
-                formatted_prompt = format_conversation(
-                    [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": prompt},
-                    ],
-                    add_generation_prompt=True,
+                history = (
+                    raw_messages
+                    if isinstance(raw_messages, list) and len(raw_messages) > 0
+                    else [{"role": "user", "content": prompt}]
                 )
-                prompt_ids = tokenizer.encode(formatted_prompt, allow_special=True)
+                prompt_ids, context_info = build_chat_prompt_ids(
+                    history, system_prompt, tokenizer, block_size=block_size
+                )
             else:
                 prompt_ids = tokenizer.encode(prompt)
                 if not prompt_ids:
                     # Seed with token 0 if prompt is empty or contains only out-of-vocab chars.
                     prompt_ids = [0]
+                context_info = {
+                    "prompt_tokens": min(len(prompt_ids), block_size),
+                    "block_size": block_size,
+                    "turns_kept": 1,
+                    "turns_dropped": 0,
+                }
 
             idx = torch.tensor([prompt_ids], dtype=torch.long, device=registry.device)
             top_probs = model.next_token_probs(
@@ -240,6 +253,9 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 attn_payload = {"supported": False}
 
             if not self._send_sse("attention", attn_payload):
+                return
+
+            if not self._send_sse("context", context_info):
                 return
 
             utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -288,6 +304,72 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                     "chat_mode": is_chat_mode,
                 },
             )
+
+        def _handle_compare(self, req: dict) -> None:
+            model_ids = req.get("model_ids") or []
+            if not isinstance(model_ids, list) or len(model_ids) == 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Provide at least one model_id"})
+                return
+
+            prompt = str(req.get("prompt", ""))
+            system_prompt = str(req.get("system_prompt") or DEFAULT_SYSTEM_PROMPT)
+            max_tokens = max(1, min(int(req.get("max_tokens", 80)), 200))
+            temperature = max(0.05, min(float(req.get("temperature", 0.4)), 3.0))
+            raw_top_k = req.get("top_k")
+            top_k = int(raw_top_k) if raw_top_k is not None and int(raw_top_k) > 0 else None
+            raw_top_p = req.get("top_p")
+            top_p = float(raw_top_p) if raw_top_p is not None and 0.0 < float(raw_top_p) < 1.0 else None
+
+            results: list[dict] = []
+            for mid in [str(m).strip() for m in model_ids[:4]]:
+                try:
+                    model, tokenizer, meta = registry.get_model(mid)
+                except (ValueError, FileNotFoundError) as exc:
+                    results.append({"model_id": mid, "name": mid, "error": str(exc)})
+                    continue
+
+                block_size = int(meta.get("config", {}).get("block_size") or 1)
+                is_chat_mode = bool(meta.get("metrics", {}).get("chat_mode", False))
+                if is_chat_mode:
+                    prompt_ids, _ = build_chat_prompt_ids(
+                        [{"role": "user", "content": prompt}],
+                        system_prompt,
+                        tokenizer,
+                        block_size=block_size,
+                    )
+                else:
+                    prompt_ids = tokenizer.encode(prompt) or [0]
+
+                idx = torch.tensor([prompt_ids], dtype=torch.long, device=registry.device)
+                eos_id = getattr(tokenizer, "special_tokens", {}).get("<|eos|>")
+                t0 = time.perf_counter()
+                out_ids = list(
+                    model.generate_stream(
+                        idx,
+                        max_new_tokens=max_tokens,
+                        temperature=temperature,
+                        top_k=top_k,
+                        top_p=top_p,
+                        eos_token_id=eos_id,
+                    )
+                )
+                elapsed = max(time.perf_counter() - t0, 1e-6)
+                out_text = tokenizer.decode(out_ids)
+                if not is_chat_mode:
+                    out_text = prompt + out_text
+                results.append(
+                    {
+                        "model_id": mid,
+                        "name": meta["step_name"],
+                        "stage": meta.get("metrics", {}).get("stage", "pretrain"),
+                        "chat_mode": is_chat_mode,
+                        "output": out_text,
+                        "tokens_generated": len(out_ids),
+                        "tokens_per_sec": round(len(out_ids) / elapsed, 1),
+                    }
+                )
+
+            self._send_json(HTTPStatus.OK, {"results": results})
 
     return ChatRequestHandler
 
