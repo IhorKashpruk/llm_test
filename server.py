@@ -171,6 +171,10 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             prompt = str(req.get("prompt", ""))
             max_tokens = max(1, min(int(req.get("max_tokens", 150)), 1000))
             temperature = max(0.05, min(float(req.get("temperature", 1.0)), 3.0))
+            raw_top_k = req.get("top_k")
+            top_k = int(raw_top_k) if raw_top_k is not None and int(raw_top_k) > 0 else None
+            raw_top_p = req.get("top_p")
+            top_p = float(raw_top_p) if raw_top_p is not None and 0.0 < float(raw_top_p) < 1.0 else None
 
             try:
                 model, tokenizer, _ = registry.get_model(model_id)
@@ -184,7 +188,9 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 prompt_ids = [0]
 
             idx = torch.tensor([prompt_ids], dtype=torch.long, device=registry.device)
-            top_probs = model.next_token_probs(idx, temperature=temperature, top_k=5)
+            top_probs = model.next_token_probs(
+                idx, temperature=temperature, top_k=5, sample_top_k=top_k, sample_top_p=top_p
+            )
             top_tokens = [
                 {
                     "token": tokenizer.decode([token_id]),
@@ -214,6 +220,8 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                     "raw_tokens": raw_tokens,
                     "avg": attn["avg"],
                     "heads": attn["heads"],
+                    "layer": attn.get("layer", 0),
+                    "n_layer": attn.get("n_layer", 1),
                 }
             else:
                 attn_payload = {"supported": False}
@@ -223,7 +231,11 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
 
             tokens_generated = 0
             for token_id in model.generate_stream(
-                idx, max_new_tokens=max_tokens, temperature=temperature
+                idx,
+                max_new_tokens=max_tokens,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
             ):
                 piece = tokenizer.decode([token_id])
                 if not self._send_sse("token", {"text": piece}):

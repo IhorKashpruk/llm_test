@@ -1,14 +1,21 @@
-"""Device-agnostic training script for Step 1 (Bigram) and Step 2 (Self-Attention)."""
+"""Device-agnostic training script for Step 1 (Bigram), Step 2 (Self-Attention), and Step 3 (MiniGPT)."""
 
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
+import time
 import urllib.request
 
 import torch
 
-from src.model import AttentionLanguageModel, BaseLanguageModel, BigramLanguageModel
+from src.model import (
+    AttentionLanguageModel,
+    BaseLanguageModel,
+    BigramLanguageModel,
+    MiniGPT,
+)
 from src.tokenizer import CharTokenizer
 
 TINY_SHAKESPEARE_URL = (
@@ -44,6 +51,24 @@ def get_batch(
     x = torch.stack([data[i : i + block_size] for i in ix])
     y = torch.stack([data[i + 1 : i + block_size + 1] for i in ix])
     return x.to(device), y.to(device)
+
+
+def get_lr(
+    step: int,
+    max_steps: int,
+    max_lr: float,
+    min_lr: float,
+    warmup_steps: int,
+) -> float:
+    """Linear warmup followed by cosine learning-rate decay."""
+    if warmup_steps > 0 and step < warmup_steps:
+        return max_lr * (step + 1) / warmup_steps
+    if step >= max_steps:
+        return min_lr
+    decay_steps = max(1, max_steps - warmup_steps)
+    decay_ratio = (step - warmup_steps) / decay_steps
+    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+    return min_lr + coeff * (max_lr - min_lr)
 
 
 @torch.no_grad()
@@ -92,35 +117,56 @@ def save_checkpoint(
     print(f"Saved checkpoint: {path}")
 
 
-def build_model_and_config(args: argparse.Namespace, vocab_size: int) -> tuple[BaseLanguageModel, dict, str, str]:
+def build_model_and_config(
+    args: argparse.Namespace, vocab_size: int
+) -> tuple[BaseLanguageModel, dict, str, str]:
     """Instantiate the requested model architecture and checkpoint naming metadata."""
     if args.model == "bigram":
         config = {"vocab_size": vocab_size}
         model: BaseLanguageModel = BigramLanguageModel(vocab_size=vocab_size)
         return model, config, "step1_bigram", "Step 1: Bigram"
 
+    if args.model == "attention":
+        config = {
+            "vocab_size": vocab_size,
+            "n_embd": args.n_embd,
+            "n_head": args.n_head,
+            "block_size": args.block_size,
+            "dropout": args.dropout,
+        }
+        model = AttentionLanguageModel(**config)
+        return model, config, "step2_attention", "Step 2: Self-Attention"
+
     config = {
         "vocab_size": vocab_size,
         "n_embd": args.n_embd,
         "n_head": args.n_head,
+        "n_layer": args.n_layer,
         "block_size": args.block_size,
         "dropout": args.dropout,
     }
-    model = AttentionLanguageModel(**config)
-    return model, config, "step2_attention", "Step 2: Self-Attention"
+    model = MiniGPT(**config)
+    return model, config, "step3_minigpt", "Step 3: MiniGPT"
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train Mini-LLM (Step 1 Bigram / Step 2 Self-Attention)")
-    parser.add_argument("--model", choices=["bigram", "attention"], default="bigram")
+    parser = argparse.ArgumentParser(
+        description="Train Mini-LLM (Step 1 Bigram / Step 2 Self-Attention / Step 3 MiniGPT)"
+    )
+    parser.add_argument("--model", choices=["bigram", "attention", "gpt"], default="bigram")
     parser.add_argument("--data", type=Path, default=Path("data/input.txt"))
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--block-size", type=int, default=None)
     parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--min-lr", type=float, default=None)
+    parser.add_argument("--warmup-steps", type=int, default=None)
+    parser.add_argument("--grad-clip", type=float, default=1.0)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--n-embd", type=int, default=64)
     parser.add_argument("--n-head", type=int, default=4)
-    parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument("--n-layer", type=int, default=3)
+    parser.add_argument("--dropout", type=float, default=None)
     parser.add_argument("--eval-interval", type=int, default=500)
     parser.add_argument("--out-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--seed", type=int, default=42)
@@ -130,11 +176,20 @@ def main() -> None:
     if args.block_size is None:
         args.block_size = 8 if args.model == "bigram" else 64
     if args.lr is None:
-        args.lr = 1e-2 if args.model == "bigram" else 3e-3
+        args.lr = {"bigram": 1e-2, "attention": 3e-3, "gpt": 2e-3}[args.model]
+    if args.dropout is None:
+        args.dropout = 0.1 if args.model == "gpt" else 0.0
+    if args.warmup_steps is None:
+        args.warmup_steps = min(100, args.steps // 10) if args.model == "gpt" else 0
+    if args.min_lr is None:
+        args.min_lr = args.lr * 0.1 if args.model == "gpt" else args.lr
 
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
-    print(f"Model: {args.model} | Device: {device} | Block size: {args.block_size} | LR: {args.lr}")
+    print(
+        f"Model: {args.model} | Device: {device} | Block size: {args.block_size} | "
+        f"LR: {args.lr} -> {args.min_lr} (warmup {args.warmup_steps})"
+    )
 
     text = ensure_dataset(args.data)
     tokenizer = CharTokenizer.from_text(text)
@@ -169,20 +224,30 @@ def main() -> None:
         },
     )
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=args.lr, weight_decay=args.weight_decay
+    )
+    t_start = time.time()
 
     for step in range(1, args.steps + 1):
+        lr = get_lr(step - 1, args.steps, args.lr, args.min_lr, args.warmup_steps)
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = lr
+
         xb, yb = get_batch(splits["train"], args.batch_size, args.block_size, device)
         _, loss = model(xb, yb)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
+        if args.grad_clip > 0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
         optimizer.step()
 
         if step % args.eval_interval == 0 or step == args.steps:
             losses = estimate_loss(model, splits, args.batch_size, args.block_size, device)
+            elapsed = time.time() - t_start
             print(
                 f"step {step:4d}: train loss {losses['train']:.4f}, "
-                f"val loss {losses['val']:.4f}"
+                f"val loss {losses['val']:.4f} | lr {lr:.6f} | {elapsed:.1f}s"
             )
 
     final_losses = estimate_loss(model, splits, args.batch_size, args.block_size, device)
@@ -203,7 +268,9 @@ def main() -> None:
 
     model.eval()
     seed_ids = torch.tensor([[tokenizer.encode("\n")[0]]], dtype=torch.long, device=device)
-    sample = tokenizer.decode(model.generate(seed_ids, max_new_tokens=200)[0].tolist())
+    sample = tokenizer.decode(
+        model.generate(seed_ids, max_new_tokens=200, top_k=20)[0].tolist()
+    )
     print("\n--- Sample generation (trained) ---")
     print(sample)
 
