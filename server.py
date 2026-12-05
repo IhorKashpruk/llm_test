@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -51,6 +52,7 @@ class ModelRegistry:
                     "id": path.name,
                     "name": meta["step_name"],
                     "model_type": meta["model_type"],
+                    "tokenizer_type": meta.get("tokenizer_type", "char"),
                     "metrics": meta["metrics"],
                     "vocab_size": meta["vocab_size"],
                 }
@@ -87,14 +89,10 @@ class ModelRegistry:
 
 
 def format_token_display(token: str) -> str:
-    """Make whitespace tokens visible in the Next-Token Probabilities inspector."""
-    if token == "\n":
-        return "↵"
-    if token == " ":
-        return "␣"
-    if token == "\t":
-        return "⇥"
-    return token
+    """Make whitespace characters visible in inspector panels (supports multi-char BPE tokens)."""
+    if not token:
+        return "∅"
+    return token.replace("\n", "↵").replace("\t", "⇥").replace(" ", "␣")
 
 
 def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequestHandler]:
@@ -229,6 +227,9 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             if not self._send_sse("attention", attn_payload):
                 return
 
+            utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            has_token_bytes = hasattr(tokenizer, "token_bytes")
+
             tokens_generated = 0
             for token_id in model.generate_stream(
                 idx,
@@ -237,11 +238,19 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 top_k=top_k,
                 top_p=top_p,
             ):
-                piece = tokenizer.decode([token_id])
-                if not self._send_sse("token", {"text": piece}):
+                if has_token_bytes:
+                    piece = utf8_decoder.decode(tokenizer.token_bytes(token_id), final=False)
+                else:
+                    piece = tokenizer.decode([token_id])
+                if piece and not self._send_sse("token", {"text": piece}):
                     return
                 tokens_generated += 1
                 time.sleep(0.012)
+
+            if has_token_bytes:
+                tail = utf8_decoder.decode(b"", final=True)
+                if tail and not self._send_sse("token", {"text": tail}):
+                    return
 
             self._send_sse("done", {"tokens_generated": tokens_generated})
 

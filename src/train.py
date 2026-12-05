@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import math
 from pathlib import Path
+import sys
 import time
 import urllib.request
 
@@ -16,7 +17,7 @@ from src.model import (
     BigramLanguageModel,
     MiniGPT,
 )
-from src.tokenizer import CharTokenizer
+from src.tokenizer import BPETokenizer, CharTokenizer
 
 TINY_SHAKESPEARE_URL = (
     "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
@@ -97,7 +98,7 @@ def estimate_loss(
 def save_checkpoint(
     path: Path,
     model: BaseLanguageModel,
-    tokenizer: CharTokenizer,
+    tokenizer: CharTokenizer | BPETokenizer,
     model_type: str,
     config: dict,
     step_name: str,
@@ -121,10 +122,14 @@ def build_model_and_config(
     args: argparse.Namespace, vocab_size: int
 ) -> tuple[BaseLanguageModel, dict, str, str]:
     """Instantiate the requested model architecture and checkpoint naming metadata."""
+    is_bpe = getattr(args, "tokenizer", "char") == "bpe"
+
     if args.model == "bigram":
         config = {"vocab_size": vocab_size}
         model: BaseLanguageModel = BigramLanguageModel(vocab_size=vocab_size)
-        return model, config, "step1_bigram", "Step 1: Bigram"
+        prefix = "step4_bpe_bigram" if is_bpe else "step1_bigram"
+        title = "Step 4: BPE Bigram" if is_bpe else "Step 1: Bigram"
+        return model, config, prefix, title
 
     if args.model == "attention":
         config = {
@@ -135,7 +140,9 @@ def build_model_and_config(
             "dropout": args.dropout,
         }
         model = AttentionLanguageModel(**config)
-        return model, config, "step2_attention", "Step 2: Self-Attention"
+        prefix = "step4_bpe_attention" if is_bpe else "step2_attention"
+        title = "Step 4: BPE Self-Attention" if is_bpe else "Step 2: Self-Attention"
+        return model, config, prefix, title
 
     config = {
         "vocab_size": vocab_size,
@@ -146,14 +153,21 @@ def build_model_and_config(
         "dropout": args.dropout,
     }
     model = MiniGPT(**config)
-    return model, config, "step3_minigpt", "Step 3: MiniGPT"
+    prefix = "step4_bpe_minigpt" if is_bpe else "step3_minigpt"
+    title = "Step 4: BPE MiniGPT" if is_bpe else "Step 3: MiniGPT"
+    return model, config, prefix, title
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(
-        description="Train Mini-LLM (Step 1 Bigram / Step 2 Self-Attention / Step 3 MiniGPT)"
+        description="Train Mini-LLM (Step 1 Bigram / Step 2 Attention / Step 3 MiniGPT / Step 4 BPE)"
     )
     parser.add_argument("--model", choices=["bigram", "attention", "gpt"], default="bigram")
+    parser.add_argument("--tokenizer", choices=["char", "bpe"], default="char")
+    parser.add_argument("--vocab-size", type=int, default=512)
     parser.add_argument("--data", type=Path, default=Path("data/input.txt"))
     parser.add_argument("--steps", type=int, default=3000)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -192,10 +206,25 @@ def main() -> None:
     )
 
     text = ensure_dataset(args.data)
-    tokenizer = CharTokenizer.from_text(text)
-    print(f"Dataset chars: {len(text):,} | Vocab size: {tokenizer.vocab_size}")
+    if args.tokenizer == "bpe":
+        t_tok = time.time()
+        tokenizer: CharTokenizer | BPETokenizer = BPETokenizer.train(
+            text, vocab_size=args.vocab_size
+        )
+        encoded_list = tokenizer.encode(text, allow_special=False)
+        compression = round(len(text) / max(len(encoded_list), 1), 2)
+        print(
+            f"Tokenizer: BPE | Vocab size: {tokenizer.vocab_size} | "
+            f"Tokens: {len(encoded_list):,} ({compression:.2f} chars/token) | "
+            f"Trained in {time.time() - t_tok:.2f}s"
+        )
+    else:
+        tokenizer = CharTokenizer.from_text(text)
+        encoded_list = tokenizer.encode(text)
+        compression = 1.0
+        print(f"Dataset chars: {len(text):,} | Vocab size: {tokenizer.vocab_size}")
 
-    data_ids = torch.tensor(tokenizer.encode(text), dtype=torch.long)
+    data_ids = torch.tensor(encoded_list, dtype=torch.long)
     n = int(0.9 * len(data_ids))
     splits = {"train": data_ids[:n], "val": data_ids[n:]}
 
@@ -221,6 +250,8 @@ def main() -> None:
             "val_loss": round(init_losses["val"], 4),
             "steps": 0,
             "device": device,
+            "tokenizer_type": args.tokenizer,
+            "compression_ratio": compression,
         },
     )
 
@@ -263,6 +294,8 @@ def main() -> None:
             "val_loss": round(final_losses["val"], 4),
             "steps": args.steps,
             "device": device,
+            "tokenizer_type": args.tokenizer,
+            "compression_ratio": compression,
         },
     )
 

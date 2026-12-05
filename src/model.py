@@ -9,7 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from src.tokenizer import CharTokenizer
+from src.tokenizer import load_tokenizer
 
 
 def filter_logits(
@@ -380,10 +380,11 @@ class MiniGPT(BaseLanguageModel):
 
 def load_checkpoint(
     path: str | Path, device: str = "cpu"
-) -> tuple[BaseLanguageModel, CharTokenizer, dict]:
+) -> tuple[BaseLanguageModel, object, dict]:
     """Load a self-contained .pt checkpoint into an eval-mode model and tokenizer."""
     checkpoint = torch.load(path, map_location=device, weights_only=False)
-    tokenizer = CharTokenizer.from_state_dict(checkpoint["tokenizer"])
+    tok_state = checkpoint["tokenizer"]
+    tokenizer = load_tokenizer(tok_state)
 
     config = checkpoint.get("config", {})
     vocab_size = config.get("vocab_size", tokenizer.vocab_size)
@@ -418,6 +419,7 @@ def load_checkpoint(
     meta = {
         "step_name": checkpoint.get("step_name", Path(path).stem),
         "model_type": model_type,
+        "tokenizer_type": tok_state.get("type", "char"),
         "metrics": checkpoint.get("metrics", {}),
         "config": config,
         "vocab_size": vocab_size,

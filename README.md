@@ -23,8 +23,10 @@ Build your own LLM step by step — from a tiny Bigram baseline up to a modern T
   - Checkpoints: `step3_minigpt_untrained.pt`, `step3_minigpt_trained.pt`
 
 ### Phase 2: Modern LLM Upgrades (Llama / Gemini / Claude Style)
-- [ ] **Step 4 — Byte-Pair Encoding (BPE) Tokenizer**
-  - Subword BPE tokenizer from scratch with special tokens (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|eos|>`)
+- [x] **Step 4 — Byte-Pair Encoding (BPE) Tokenizer**
+  - Lossless byte-level subword BPE tokenizer from scratch (`BPETokenizer` in `src/tokenizer.py`) with special chat tokens (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|eos|>`)
+  - Unit tests (`tests/test_bpe.py`) + Web UI subword token display & incremental UTF-8 streaming
+  - Checkpoints: `step4_bpe_minigpt_untrained.pt`, `step4_bpe_minigpt_trained.pt` (`1.95` chars/token)
 - [ ] **Step 5 — Modern Architecture & Fast Inference**
   - Upgrade to **RMSNorm**, **RoPE** (Rotary Positional Embeddings), **SwiGLU**, and **KV Caching** for fast streaming
 - [ ] **Step 6 — Mini Pre-training on Real English**
@@ -52,6 +54,8 @@ Every training run saves self-contained `.pt` checkpoints (weights + tokenizer +
 | `checkpoints/step2_attention_trained.pt` | Step 2 | Implemented | Trained 2,500 steps on TinyShakespeare (`2.05` train / `2.14` val loss) |
 | `checkpoints/step3_minigpt_untrained.pt` | Step 3 | Implemented | Untrained 3-layer MiniGPT (`~4.19` val loss, `161,985` params) |
 | `checkpoints/step3_minigpt_trained.pt` | Step 3 | Implemented | Trained 2,000 steps on TinyShakespeare (`1.78` train / `1.91` val loss) |
+| `checkpoints/step4_bpe_minigpt_untrained.pt` | Step 4 | Implemented | Untrained BPE MiniGPT (`vocab_size=512`, `~6.25` val loss, `219,648` params) |
+| `checkpoints/step4_bpe_minigpt_trained.pt` | Step 4 | Implemented | Trained 2,000 steps with BPE (`1.95` chars/token, `3.02` train / `3.33` val loss; per-token loss is on a 512-token scale vs. 65-char) |
 | `checkpoints/step6_tinystories_base.pt` | Step 6 | Planned | Modern LLM (RoPE/RMSNorm/SwiGLU) pre-trained on English stories |
 | `checkpoints/step7_sft_assistant.pt` | Step 7 | Planned | Instruction/chat fine-tuned assistant |
 | `checkpoints/step8_dpo_assistant.pt` | Step 8 | Planned | Preference-aligned assistant |
@@ -67,12 +71,13 @@ llm_test/
 ├── notebooks/
 │   └── colab_train.ipynb    # GPU training notebook for Google Colab
 ├── src/
-│   ├── tokenizer.py         # Step 1: CharTokenizer (later: BPE)
+│   ├── tokenizer.py         # Step 1: CharTokenizer -> Step 4: BPETokenizer
 │   ├── model.py             # Step 1: Bigram -> Step 2: Attention -> Step 3: MiniGPT (later: Modern LLM)
 │   └── train.py             # Device-agnostic training loop with warmup + cosine LR
 ├── tests/
 │   ├── test_attention.py    # Causal masking & checkpoint unit tests
-│   └── test_gpt.py          # MiniGPT, Top-K/Top-P & LR schedule unit tests
+│   ├── test_gpt.py          # MiniGPT, Top-K/Top-P & LR schedule unit tests
+│   └── test_bpe.py          # Byte-level BPE & special token unit tests
 ├── web/
 │   └── index.html           # Dark-mode Web Chat UI
 ├── server.py                # Local HTTP + SSE streaming server
@@ -83,11 +88,12 @@ llm_test/
 
 ## Quickstart (Local)
 
-1. **Train Step 1, Step 2, or Step 3** (saves both untrained and trained checkpoints into `checkpoints/`):
+1. **Train any step locally** (saves both untrained and trained checkpoints into `checkpoints/`):
    ```powershell
    .\.venv\Scripts\python.exe -m src.train --model bigram
    .\.venv\Scripts\python.exe -m src.train --model attention --steps 2500
    .\.venv\Scripts\python.exe -m src.train --model gpt --steps 2000
+   .\.venv\Scripts\python.exe -m src.train --model gpt --tokenizer bpe --vocab-size 512 --steps 2000
    ```
 
 2. **Run Unit Tests**:

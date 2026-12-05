@@ -275,7 +275,7 @@
 
     .prob-row {
       display: grid;
-      grid-template-columns: 38px 1fr 48px;
+      grid-template-columns: 76px 1fr 48px;
       align-items: center;
       gap: 8px;
       font-size: 0.8rem;
@@ -611,7 +611,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Steps 1–3</span>
+        <span class="badge">Steps 1–4</span>
       </div>
 
       <section class="panel">
@@ -822,7 +822,9 @@
       statVocab.textContent = selected.vocab_size ?? '-';
       statSteps.textContent = metrics.steps ?? '-';
 
-      if (selected.model_type === 'gpt') {
+      if (selected.tokenizer_type === 'bpe') {
+        bannerText.innerHTML = '<strong>Step 4 BPE + MiniGPT (Autocomplete mode)</strong> — uses a byte-level subword tokenizer (any UTF-8 text + special chat tokens) with stacked Transformer blocks.';
+      } else if (selected.model_type === 'gpt') {
         bannerText.innerHTML = '<strong>Step 3 MiniGPT (Autocomplete mode)</strong> — stacked Transformer blocks (LayerNorm, Causal Attention, GELU MLP, Residuals) trained on TinyShakespeare.';
       } else if (selected.model_type === 'attention') {
         bannerText.innerHTML = '<strong>Step 2 Self-Attention (Autocomplete mode)</strong> — uses multi-head causal attention over earlier tokens in the context window.';
