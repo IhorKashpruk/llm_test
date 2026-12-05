@@ -54,6 +54,7 @@ class ModelRegistry:
                     "name": meta["step_name"],
                     "model_type": meta["model_type"],
                     "tokenizer_type": meta.get("tokenizer_type", "char"),
+                    "stage": meta.get("metrics", {}).get("stage", "pretrain"),
                     "chat_mode": bool(meta.get("metrics", {}).get("chat_mode", False)),
                     "metrics": meta["metrics"],
                     "vocab_size": meta["vocab_size"],

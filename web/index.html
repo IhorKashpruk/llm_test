@@ -611,7 +611,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Steps 1–7</span>
+        <span class="badge">Steps 1–8</span>
       </div>
 
       <section class="panel">
@@ -633,7 +633,7 @@
             <div class="stat-val" id="stat-val-loss">-</div>
           </div>
           <div class="stat-box">
-            <div class="stat-label">Val PPL</div>
+            <div class="stat-label" id="stat-ppl-label">Val PPL</div>
             <div class="stat-val" id="stat-val-ppl">-</div>
           </div>
           <div class="stat-box">
@@ -715,9 +715,9 @@
             Try the same prompt on <strong>Untrained</strong> and <strong>Trained</strong> checkpoints in the sidebar!
           </p>
           <div class="suggestions">
+            <button type="button" class="suggestion-btn" data-prompt="What is a rainbow?">What is a rainbow?</button>
+            <button type="button" class="suggestion-btn" data-prompt="What is a ball?">What is a ball?</button>
             <button type="button" class="suggestion-btn" data-prompt="Hello!">Hello!</button>
-            <button type="button" class="suggestion-btn" data-prompt="What color is the sky?">What color is the sky?</button>
-            <button type="button" class="suggestion-btn" data-prompt="Tell me a short story about a cat.">Story about a cat</button>
             <button type="button" class="suggestion-btn" data-prompt="Once upon a time, there was a little girl named Lily. ">Once upon a time, Lily...</button>
             <button type="button" class="suggestion-btn" data-prompt="ROMEO:&#10;">ROMEO:</button>
           </div>
@@ -748,6 +748,7 @@
     const refreshModelsBtn = document.getElementById('refresh-models');
     const statTrainLoss = document.getElementById('stat-train-loss');
     const statValLoss = document.getElementById('stat-val-loss');
+    const statPplLabel = document.getElementById('stat-ppl-label');
     const statValPpl = document.getElementById('stat-val-ppl');
     const statVocab = document.getElementById('stat-vocab');
     const statSteps = document.getElementById('stat-steps');
@@ -819,6 +820,7 @@
       if (!selected) {
         statTrainLoss.textContent = '-';
         statValLoss.textContent = '-';
+        statPplLabel.textContent = 'Val PPL';
         statValPpl.textContent = '-';
         statVocab.textContent = '-';
         statSteps.textContent = '-';
@@ -827,11 +829,19 @@
       const metrics = selected.metrics || {};
       statTrainLoss.textContent = metrics.train_loss ?? '-';
       statValLoss.textContent = metrics.val_loss ?? '-';
-      statValPpl.textContent = metrics.val_ppl ?? '-';
+      if (selected.stage === 'dpo') {
+        statPplLabel.textContent = 'Pref Acc';
+        statValPpl.textContent = metrics.val_acc != null ? `${Math.round(metrics.val_acc * 100)}%` : '-';
+      } else {
+        statPplLabel.textContent = 'Val PPL';
+        statValPpl.textContent = metrics.val_ppl ?? '-';
+      }
       statVocab.textContent = selected.vocab_size ?? '-';
       statSteps.textContent = metrics.steps ?? '-';
 
-      if (selected.chat_mode) {
+      if (selected.stage === 'dpo') {
+        bannerText.innerHTML = '<strong>Step 8 DPO Assistant (Aligned Chat mode)</strong> — aligned via Direct Preference Optimization on <code>(chosen, rejected)</code> pairs to prefer accurate, helpful replies.';
+      } else if (selected.chat_mode) {
         bannerText.innerHTML = '<strong>Step 7 SFT Assistant (Chat mode)</strong> — fine-tuned with <code>&lt;|user|&gt;</code> / <code>&lt;|assistant|&gt;</code> templates and assistant-only loss masking.';
       } else if (metrics.dataset === 'tinystories') {
         bannerText.innerHTML = '<strong>Step 6 TinyStories Base (Autocomplete mode)</strong> — Modern LLM (RMSNorm, RoPE, SwiGLU, BPE, KV cache) pre-trained on real English short stories.';

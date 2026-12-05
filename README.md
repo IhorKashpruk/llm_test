@@ -41,8 +41,10 @@ Build your own LLM step by step — from a tiny Bigram baseline up to a modern T
   - Role-tagged chat templates (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|eos|>` in `src/chat_format.py`), curated `192`-conversation dataset (`src/sft_data.py`), and assistant-only loss masking (`ignore_index=-100` in `src/sft.py`)
   - Unit tests (`tests/test_sft.py`) + Web UI Chat mode replies & assistant prompt chips
   - Checkpoint: `step7_sft_assistant.pt` (`4.95 -> 2.12` SFT val loss, `141.49 -> 8.34` PPL)
-- [ ] **Step 8 — Alignment with DPO (Direct Preference Optimization)**
-  - From-scratch DPO loss on `(prompt, chosen, rejected)` preference pairs
+- [x] **Step 8 — Alignment with DPO (Direct Preference Optimization)**
+  - From-scratch DPO + NLL anchor loss (`sequence_logprobs_and_nll`, `dpo_loss` in `src/dpo.py`) with frozen reference model on `80` `(prompt, chosen, rejected)` preference pairs (`src/dpo_data.py`)
+  - Unit tests (`tests/test_dpo.py`) + Web UI `Pref Acc` stat & aligned DPO mode
+  - Checkpoint: `step8_dpo_assistant.pt` (`0.6931 -> 0.5276` val DPO loss, `75%` val pref accuracy, `+0.591` margin at best step `80`)
 - [ ] **Step 9 — Full Assistant Web Chat Upgrade**
   - Multi-turn conversation history, context-window management, system prompts, and base vs. SFT vs. DPO comparison in the Web UI
 
@@ -67,7 +69,7 @@ Every training run saves self-contained `.pt` checkpoints (weights + tokenizer +
 | `checkpoints/step6_tinystories_untrained.pt` | Step 6 | Implemented | Untrained TinyStories ModernLLM (`~6.25` val loss / `518.69` PPL) |
 | `checkpoints/step6_tinystories_base.pt` | Step 6 | Implemented | Pre-trained 1,500 steps on TinyStories (`2.21` train / `2.28` val loss, `9.8` val PPL, `2.39` chars/token) |
 | `checkpoints/step7_sft_assistant.pt` | Step 7 | Implemented | SFT fine-tuned 600 steps on `192` chat examples (`0.26` train / `2.12` val loss, `8.34` PPL, Chat mode) |
-| `checkpoints/step8_dpo_assistant.pt` | Step 8 | Planned | Preference-aligned assistant |
+| `checkpoints/step8_dpo_assistant.pt` | Step 8 | Implemented | DPO + NLL anchor (`sft_weight=0.5`, best step `80`: `0.16` train / `0.53` val DPO loss, `75%` val pref acc, `+0.59` margin) |
 
 ---
 
@@ -85,14 +87,17 @@ llm_test/
 │   ├── train.py             # Pre-training loop (grad accum, mixed precision, perplexity)
 │   ├── chat_format.py       # Step 7: Role-tagged chat formatter & loss masking
 │   ├── sft_data.py          # Step 7: Conversational SFT dataset builder/loader
-│   └── sft.py               # Step 7: Supervised Fine-Tuning loop
+│   ├── sft.py               # Step 7: Supervised Fine-Tuning loop
+│   ├── dpo_data.py          # Step 8: Preference triple dataset builder/loader
+│   └── dpo.py               # Step 8: DPO + NLL anchor alignment loop
 ├── tests/
 │   ├── test_attention.py    # Causal masking & checkpoint unit tests
 │   ├── test_gpt.py          # MiniGPT, Top-K/Top-P & LR schedule unit tests
 │   ├── test_bpe.py          # Byte-level BPE & special token unit tests
 │   ├── test_modern.py       # RMSNorm, RoPE, SwiGLU & KV-cache exactness tests
 │   ├── test_pretrain.py     # Gradient accumulation, perplexity & EOS unit tests
-│   └── test_sft.py          # Chat template & assistant-only loss masking tests
+│   ├── test_sft.py          # Chat template & assistant-only loss masking tests
+│   └── test_dpo.py          # DPO loss, NLL anchor & preference masking tests
 ├── web/
 │   └── index.html           # Dark-mode Web Chat UI
 ├── server.py                # Local HTTP + SSE streaming server
@@ -112,6 +117,7 @@ llm_test/
    .\.venv\Scripts\python.exe -m src.train --model modern --tokenizer bpe --vocab-size 512 --steps 2000
    .\.venv\Scripts\python.exe -m src.train --model modern --dataset tinystories --tokenizer bpe --vocab-size 512 --max-chars 2000000 --batch-size 16 --grad-accum-steps 2 --steps 1500
    .\.venv\Scripts\python.exe -m src.sft --base checkpoints/step6_tinystories_base.pt --steps 600
+   .\.venv\Scripts\python.exe -m src.dpo --sft checkpoints/step7_sft_assistant.pt --steps 120
    ```
 
 2. **Run Unit Tests**:
