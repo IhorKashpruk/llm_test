@@ -77,6 +77,7 @@ class BaseLanguageModel(nn.Module):
         temperature: float = 1.0,
         top_k: int | None = None,
         top_p: float | None = None,
+        eos_token_id: int | None = None,
     ) -> Iterator[int]:
         """Yield one newly sampled token ID per step for streaming responses."""
         temp = max(temperature, 1e-5)
@@ -87,8 +88,11 @@ class BaseLanguageModel(nn.Module):
             last_logits = filter_logits(last_logits, top_k=top_k, top_p=top_p)
             probs = F.softmax(last_logits, dim=-1)
             idx_next = torch.multinomial(probs, num_samples=1)  # (B, 1)
+            token_id = int(idx_next[0, 0].item())
+            if eos_token_id is not None and token_id == eos_token_id:
+                break
             idx = torch.cat((idx, idx_next), dim=1)  # (B, T+1)
-            yield int(idx_next[0, 0].item())
+            yield token_id
 
     @torch.no_grad()
     def generate(
@@ -98,6 +102,7 @@ class BaseLanguageModel(nn.Module):
         temperature: float = 1.0,
         top_k: int | None = None,
         top_p: float | None = None,
+        eos_token_id: int | None = None,
     ) -> torch.Tensor:
         """Generate max_new_tokens tokens and return the full sequence tensor."""
         tokens = list(
@@ -107,6 +112,7 @@ class BaseLanguageModel(nn.Module):
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                eos_token_id=eos_token_id,
             )
         )
         if not tokens:
@@ -671,6 +677,7 @@ class ModernLLM(BaseLanguageModel):
         top_k: int | None = None,
         top_p: float | None = None,
         use_cache: bool = True,
+        eos_token_id: int | None = None,
     ) -> Iterator[int]:
         """Yield tokens using KV-cached incremental decoding (or uncached when use_cache=False)."""
         if not use_cache:
@@ -680,6 +687,7 @@ class ModernLLM(BaseLanguageModel):
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                eos_token_id=eos_token_id,
             )
             return
 
@@ -696,7 +704,10 @@ class ModernLLM(BaseLanguageModel):
             last_logits = filter_logits(last_logits, top_k=top_k, top_p=top_p)
             probs = F.softmax(last_logits, dim=-1)
             idx_next = torch.multinomial(probs, num_samples=1)
-            yield int(idx_next[0, 0].item())
+            token_id = int(idx_next[0, 0].item())
+            if eos_token_id is not None and token_id == eos_token_id:
+                break
+            yield token_id
 
             if step + 1 < max_new_tokens:
                 logits, _, past_kvs = self(
@@ -713,6 +724,7 @@ class ModernLLM(BaseLanguageModel):
         top_k: int | None = None,
         top_p: float | None = None,
         use_cache: bool = True,
+        eos_token_id: int | None = None,
     ) -> torch.Tensor:
         """Generate max_new_tokens tokens with optional KV cache and return full sequence."""
         tokens = list(
@@ -723,6 +735,7 @@ class ModernLLM(BaseLanguageModel):
                 top_k=top_k,
                 top_p=top_p,
                 use_cache=use_cache,
+                eos_token_id=eos_token_id,
             )
         )
         if not tokens:

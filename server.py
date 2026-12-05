@@ -232,12 +232,14 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
 
             tokens_generated = 0
             decode_elapsed = 0.0
+            eos_id = getattr(tokenizer, "special_tokens", {}).get("<|eos|>")
             stream = model.generate_stream(
                 idx,
                 max_new_tokens=max_tokens,
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                eos_token_id=eos_id,
             )
             while True:
                 t0 = time.perf_counter()
