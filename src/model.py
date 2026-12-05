@@ -227,7 +227,9 @@ class AttentionLanguageModel(BaseLanguageModel):
 
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(logits.view(B * T, self.vocab_size), targets.view(B * T))
+            loss = F.cross_entropy(
+                logits.view(B * T, self.vocab_size), targets.view(B * T), ignore_index=-100
+            )
 
         return logits, loss
 
@@ -352,7 +354,9 @@ class MiniGPT(BaseLanguageModel):
 
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(logits.view(B * T, self.vocab_size), targets.view(B * T))
+            loss = F.cross_entropy(
+                logits.view(B * T, self.vocab_size), targets.view(B * T), ignore_index=-100
+            )
 
         return logits, loss
 
@@ -632,7 +636,9 @@ class ModernLLM(BaseLanguageModel):
         logits = self.lm_head(self.norm_f(x))
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(logits.view(B * T, self.vocab_size), targets.view(B * T))
+            loss = F.cross_entropy(
+                logits.view(B * T, self.vocab_size), targets.view(B * T), ignore_index=-100
+            )
 
         if use_cache:
             return logits, loss, present_kvs

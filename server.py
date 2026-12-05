@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 import torch
 
+from src.chat_format import DEFAULT_SYSTEM_PROMPT, format_conversation
 from src.model import load_checkpoint
 
 
@@ -53,6 +54,7 @@ class ModelRegistry:
                     "name": meta["step_name"],
                     "model_type": meta["model_type"],
                     "tokenizer_type": meta.get("tokenizer_type", "char"),
+                    "chat_mode": bool(meta.get("metrics", {}).get("chat_mode", False)),
                     "metrics": meta["metrics"],
                     "vocab_size": meta["vocab_size"],
                 }
@@ -180,10 +182,22 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
-            prompt_ids = tokenizer.encode(prompt)
-            if not prompt_ids:
-                # Seed with token 0 if prompt is empty or contains only out-of-vocab chars.
-                prompt_ids = [0]
+            is_chat_mode = bool(meta.get("metrics", {}).get("chat_mode", False))
+            if is_chat_mode:
+                system_prompt = str(req.get("system_prompt") or DEFAULT_SYSTEM_PROMPT)
+                formatted_prompt = format_conversation(
+                    [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt},
+                    ],
+                    add_generation_prompt=True,
+                )
+                prompt_ids = tokenizer.encode(formatted_prompt, allow_special=True)
+            else:
+                prompt_ids = tokenizer.encode(prompt)
+                if not prompt_ids:
+                    # Seed with token 0 if prompt is empty or contains only out-of-vocab chars.
+                    prompt_ids = [0]
 
             idx = torch.tensor([prompt_ids], dtype=torch.long, device=registry.device)
             top_probs = model.next_token_probs(
@@ -270,6 +284,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                     "tokens_generated": tokens_generated,
                     "tokens_per_sec": tokens_per_sec,
                     "kv_cache": meta.get("model_type") == "modern",
+                    "chat_mode": is_chat_mode,
                 },
             )
 

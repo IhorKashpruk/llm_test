@@ -37,8 +37,10 @@ Build your own LLM step by step — from a tiny Bigram baseline up to a modern T
   - Checkpoints: `step6_tinystories_untrained.pt` (`518.69` PPL), `step6_tinystories_base.pt` (`2.28` val loss / `9.8` PPL, `2.39` chars/token)
 
 ### Phase 3: Turning a Base Model into an Assistant
-- [ ] **Step 7 — Supervised Fine-Tuning (SFT)**
-  - Chat template formatting and assistant-only loss masking so the model answers questions instead of just autocompleting text
+- [x] **Step 7 — Supervised Fine-Tuning (SFT)**
+  - Role-tagged chat templates (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|eos|>` in `src/chat_format.py`), curated `192`-conversation dataset (`src/sft_data.py`), and assistant-only loss masking (`ignore_index=-100` in `src/sft.py`)
+  - Unit tests (`tests/test_sft.py`) + Web UI Chat mode replies & assistant prompt chips
+  - Checkpoint: `step7_sft_assistant.pt` (`4.95 -> 2.12` SFT val loss, `141.49 -> 8.34` PPL)
 - [ ] **Step 8 — Alignment with DPO (Direct Preference Optimization)**
   - From-scratch DPO loss on `(prompt, chosen, rejected)` preference pairs
 - [ ] **Step 9 — Full Assistant Web Chat Upgrade**
@@ -64,7 +66,7 @@ Every training run saves self-contained `.pt` checkpoints (weights + tokenizer +
 | `checkpoints/step5_modern_trained.pt` | Step 5 | Implemented | Trained 2,000 steps with BPE (`2.66` train / `3.02` val loss; `1.67x` KV-cache speedup) |
 | `checkpoints/step6_tinystories_untrained.pt` | Step 6 | Implemented | Untrained TinyStories ModernLLM (`~6.25` val loss / `518.69` PPL) |
 | `checkpoints/step6_tinystories_base.pt` | Step 6 | Implemented | Pre-trained 1,500 steps on TinyStories (`2.21` train / `2.28` val loss, `9.8` val PPL, `2.39` chars/token) |
-| `checkpoints/step7_sft_assistant.pt` | Step 7 | Planned | Instruction/chat fine-tuned assistant |
+| `checkpoints/step7_sft_assistant.pt` | Step 7 | Implemented | SFT fine-tuned 600 steps on `192` chat examples (`0.26` train / `2.12` val loss, `8.34` PPL, Chat mode) |
 | `checkpoints/step8_dpo_assistant.pt` | Step 8 | Planned | Preference-aligned assistant |
 
 ---
@@ -80,13 +82,17 @@ llm_test/
 ├── src/
 │   ├── tokenizer.py         # Step 1: CharTokenizer -> Step 4: BPETokenizer
 │   ├── model.py             # Steps 1-5: Bigram -> Attention -> MiniGPT -> ModernLLM
-│   └── train.py             # Device-agnostic training loop with warmup + cosine LR
+│   ├── train.py             # Pre-training loop (grad accum, mixed precision, perplexity)
+│   ├── chat_format.py       # Step 7: Role-tagged chat formatter & loss masking
+│   ├── sft_data.py          # Step 7: Conversational SFT dataset builder/loader
+│   └── sft.py               # Step 7: Supervised Fine-Tuning loop
 ├── tests/
 │   ├── test_attention.py    # Causal masking & checkpoint unit tests
 │   ├── test_gpt.py          # MiniGPT, Top-K/Top-P & LR schedule unit tests
 │   ├── test_bpe.py          # Byte-level BPE & special token unit tests
 │   ├── test_modern.py       # RMSNorm, RoPE, SwiGLU & KV-cache exactness tests
-│   └── test_pretrain.py     # Gradient accumulation, perplexity & EOS unit tests
+│   ├── test_pretrain.py     # Gradient accumulation, perplexity & EOS unit tests
+│   └── test_sft.py          # Chat template & assistant-only loss masking tests
 ├── web/
 │   └── index.html           # Dark-mode Web Chat UI
 ├── server.py                # Local HTTP + SSE streaming server
@@ -97,7 +103,7 @@ llm_test/
 
 ## Quickstart (Local)
 
-1. **Train any step locally** (saves both untrained and trained checkpoints into `checkpoints/`):
+1. **Train or fine-tune any step locally** (saves checkpoints into `checkpoints/`):
    ```powershell
    .\.venv\Scripts\python.exe -m src.train --model bigram
    .\.venv\Scripts\python.exe -m src.train --model attention --steps 2500
@@ -105,6 +111,7 @@ llm_test/
    .\.venv\Scripts\python.exe -m src.train --model gpt --tokenizer bpe --vocab-size 512 --steps 2000
    .\.venv\Scripts\python.exe -m src.train --model modern --tokenizer bpe --vocab-size 512 --steps 2000
    .\.venv\Scripts\python.exe -m src.train --model modern --dataset tinystories --tokenizer bpe --vocab-size 512 --max-chars 2000000 --batch-size 16 --grad-accum-steps 2 --steps 1500
+   .\.venv\Scripts\python.exe -m src.sft --base checkpoints/step6_tinystories_base.pt --steps 600
    ```
 
 2. **Run Unit Tests**:

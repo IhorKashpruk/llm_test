@@ -611,7 +611,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Steps 1–6</span>
+        <span class="badge">Steps 1–7</span>
       </div>
 
       <section class="panel">
@@ -715,10 +715,11 @@
             Try the same prompt on <strong>Untrained</strong> and <strong>Trained</strong> checkpoints in the sidebar!
           </p>
           <div class="suggestions">
+            <button type="button" class="suggestion-btn" data-prompt="Hello!">Hello!</button>
+            <button type="button" class="suggestion-btn" data-prompt="What color is the sky?">What color is the sky?</button>
+            <button type="button" class="suggestion-btn" data-prompt="Tell me a short story about a cat.">Story about a cat</button>
             <button type="button" class="suggestion-btn" data-prompt="Once upon a time, there was a little girl named Lily. ">Once upon a time, Lily...</button>
             <button type="button" class="suggestion-btn" data-prompt="ROMEO:&#10;">ROMEO:</button>
-            <button type="button" class="suggestion-btn" data-prompt="First Citizen:&#10;Before we proceed any further, ">First Citizen:</button>
-            <button type="button" class="suggestion-btn" data-prompt="To be, or not to be">To be, or not to be</button>
           </div>
         </div>
       </div>
@@ -830,7 +831,9 @@
       statVocab.textContent = selected.vocab_size ?? '-';
       statSteps.textContent = metrics.steps ?? '-';
 
-      if (metrics.dataset === 'tinystories') {
+      if (selected.chat_mode) {
+        bannerText.innerHTML = '<strong>Step 7 SFT Assistant (Chat mode)</strong> — fine-tuned with <code>&lt;|user|&gt;</code> / <code>&lt;|assistant|&gt;</code> templates and assistant-only loss masking.';
+      } else if (metrics.dataset === 'tinystories') {
         bannerText.innerHTML = '<strong>Step 6 TinyStories Base (Autocomplete mode)</strong> — Modern LLM (RMSNorm, RoPE, SwiGLU, BPE, KV cache) pre-trained on real English short stories.';
       } else if (selected.model_type === 'modern') {
         bannerText.innerHTML = '<strong>Step 5 Modern LLM (Autocomplete mode)</strong> — RMSNorm, Rotary Positional Embeddings (RoPE), SwiGLU MLP, BPE subwords, and KV-cached inference.';
@@ -1059,11 +1062,14 @@
         return;
       }
 
+      const selected = modelsCache.find((m) => m.id === modelId);
+      const isChatMode = Boolean(selected && selected.chat_mode);
+
       appendMessage('user', prompt);
       chatInput.value = '';
       autoResizeTextarea();
 
-      const assistantBubble = appendMessage('assistant', prompt, true);
+      const assistantBubble = appendMessage('assistant', isChatMode ? '' : prompt, true);
       abortController = new AbortController();
       let finalStatus = 'Ready';
       setGenerating(true);
