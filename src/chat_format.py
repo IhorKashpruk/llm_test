@@ -76,8 +76,12 @@ def build_chat_prompt_ids(
     system_prompt: str,
     tokenizer: object,
     block_size: int,
+    chat_template: str = "mini",
 ) -> tuple[list[int], dict[str, int]]:
     """Build prompt IDs for multi-turn chat, dropping oldest turns to fit block_size."""
+    if chat_template == "chatml":
+        return _build_chatml_prompt_ids(messages, system_prompt, tokenizer, block_size)
+
     specials = getattr(tokenizer, "special_tokens", None)
     if not specials:
         raise ValueError("Multi-turn chat requires a tokenizer with special chat tokens")
@@ -135,6 +139,72 @@ def build_chat_prompt_ids(
                 break
         selected.reverse()
         prompt_ids = sys_ids + [tid for t in selected for tid in t] + [assistant_header]
+        turns_kept = len(selected)
+        turns_dropped = len(encoded_turns) - turns_kept
+
+    return prompt_ids, {
+        "prompt_tokens": len(prompt_ids),
+        "block_size": block_size,
+        "turns_kept": turns_kept,
+        "turns_dropped": turns_dropped,
+    }
+
+
+def _build_chatml_prompt_ids(
+    messages: list[dict[str, str]],
+    system_prompt: str,
+    tokenizer: object,
+    block_size: int,
+) -> tuple[list[int], dict[str, int]]:
+    """Build ChatML prompt IDs (<|im_start|>role\\n...<|im_end|>\\n) within block_size."""
+    clean_sys = system_prompt.strip()
+    sys_ids = (
+        tokenizer.encode(f"<|im_start|>system\n{clean_sys}<|im_end|>\n", allow_special=True)
+        if clean_sys
+        else []
+    )
+    gen_header_ids = tokenizer.encode("<|im_start|>assistant\n", allow_special=True)
+
+    conv_turns = [m for m in messages if m.get("role") in ("user", "assistant")]
+    if not conv_turns:
+        prompt_ids = (sys_ids + gen_header_ids)[-block_size:]
+        return prompt_ids, {
+            "prompt_tokens": len(prompt_ids),
+            "block_size": block_size,
+            "turns_kept": 0,
+            "turns_dropped": 0,
+        }
+
+    encoded_turns = [
+        tokenizer.encode(
+            f"<|im_start|>{msg['role']}\n{msg.get('content', '')}<|im_end|>\n",
+            allow_special=True,
+        )
+        for msg in conv_turns
+    ]
+
+    latest = encoded_turns[-1]
+    if len(sys_ids) + len(latest) + len(gen_header_ids) > block_size:
+        avail_for_latest = block_size - len(sys_ids) - len(gen_header_ids)
+        if avail_for_latest > 0:
+            prompt_ids = sys_ids + latest[-avail_for_latest:] + gen_header_ids
+        else:
+            tail_budget = max(0, block_size - len(gen_header_ids))
+            prompt_ids = (latest[-tail_budget:] if tail_budget > 0 else []) + gen_header_ids
+            prompt_ids = prompt_ids[-block_size:]
+        turns_kept = 1
+        turns_dropped = len(encoded_turns) - 1
+    else:
+        selected = [latest]
+        used = len(sys_ids) + len(latest) + len(gen_header_ids)
+        for turn_ids in reversed(encoded_turns[:-1]):
+            if used + len(turn_ids) <= block_size:
+                selected.append(turn_ids)
+                used += len(turn_ids)
+            else:
+                break
+        selected.reverse()
+        prompt_ids = sys_ids + [tid for t in selected for tid in t] + gen_header_ids
         turns_kept = len(selected)
         turns_dropped = len(encoded_turns) - turns_kept
 

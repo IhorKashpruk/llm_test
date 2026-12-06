@@ -49,6 +49,17 @@ Build your own LLM step by step — from a tiny Bigram baseline up to a modern T
   - Multi-turn conversation history (`build_chat_prompt_ids` in `src/chat_format.py`), live **Context Window** meter (`<progress>` + turns kept/dropped), editable **System Prompt**, and side-by-side **Compare** tab (`POST /api/compare`) for Base vs. SFT vs. DPO
   - Unit tests (`tests/test_chat_app.py`) + accessible tabbed Web UI (`web/index.html`)
 
+### Phase 4: Scaling & Real Capabilities
+- [x] **Step 10 — GQA, QKV Bias, Weight Tying, Repetition Penalty & Open Weights (`Qwen2.5-0.5B`)**
+  - Upgraded `ModernLLM` (`src/model.py`) with **Grouped-Query Attention (GQA)**, **`qkv_bias`**, **NeoX RoPE**, **Weight Tying**, `F.scaled_dot_product_attention`, and **Repetition Penalty**
+  - Added `HFTokenizerWrapper` (`src/tokenizer.py`), **ChatML** formatting (`src/chat_format.py`), and `src/import_hf.py` mapping HuggingFace `.safetensors` weights strictly into our own `ModernLLM` (no `transformers` wrapper)
+  - Unit tests (`tests/test_step10_gqa.py`) + Web UI **Repetition Penalty** slider
+  - Checkpoint: `step10_qwen25_05b.pt` (`494,032,768` params, `14Q/2KV` GQA, `24` layers, `2048` context, `18T` pre-training tokens)
+- [ ] **Step 11 — LoRA Fine-Tuning from Scratch**
+  - Low-Rank Adaptation (`W + A @ B`) to fine-tune 135M+ models efficiently on Colab or local CPU
+- [ ] **Step 12 — Tool Calling & RAG**
+  - Exact Python calculator tool execution and local document retrieval inside the Web Chat UI
+
 ---
 
 ## Checkpoints & Milestones
@@ -71,6 +82,7 @@ Every training run saves self-contained `.pt` checkpoints (weights + tokenizer +
 | `checkpoints/step6_tinystories_base.pt` | Step 6 | Implemented | Pre-trained 1,500 steps on TinyStories (`2.21` train / `2.28` val loss, `9.8` val PPL, `2.39` chars/token) |
 | `checkpoints/step7_sft_assistant.pt` | Step 7 | Implemented | SFT fine-tuned 600 steps on `192` chat examples (`0.26` train / `2.12` val loss, `8.34` PPL, Chat mode) |
 | `checkpoints/step8_dpo_assistant.pt` | Step 8 | Implemented | DPO + NLL anchor (`sft_weight=0.5`, best step `80`: `0.16` train / `0.53` val DPO loss, `75%` val pref acc, `+0.59` margin) |
+| `checkpoints/step10_qwen25_05b.pt` | Step 10 | Implemented | `Qwen2.5-0.5B-Instruct` mapped strictly into our `ModernLLM` (`494M` params, `14Q/2KV` GQA, `2048` ctx, ChatML) |
 
 ---
 
@@ -90,7 +102,8 @@ llm_test/
 │   ├── sft_data.py          # Step 7: Conversational SFT dataset builder/loader
 │   ├── sft.py               # Step 7: Supervised Fine-Tuning loop
 │   ├── dpo_data.py          # Step 8: Preference triple dataset builder/loader
-│   └── dpo.py               # Step 8: DPO + NLL anchor alignment loop
+│   ├── dpo.py               # Step 8: DPO + NLL anchor alignment loop
+│   └── import_hf.py         # Step 10: HuggingFace safetensors -> ModernLLM importer
 ├── tests/
 │   ├── test_attention.py    # Causal masking & checkpoint unit tests
 │   ├── test_gpt.py          # MiniGPT, Top-K/Top-P & LR schedule unit tests
@@ -99,7 +112,8 @@ llm_test/
 │   ├── test_pretrain.py     # Gradient accumulation, perplexity & EOS unit tests
 │   ├── test_sft.py          # Chat template & assistant-only loss masking tests
 │   ├── test_dpo.py          # DPO loss, NLL anchor & preference masking tests
-│   └── test_chat_app.py     # Multi-turn history truncation & system prompt tests
+│   ├── test_chat_app.py     # Multi-turn history truncation & system prompt tests
+│   └── test_step10_gqa.py   # GQA, NeoX RoPE, weight tying & Llama mapping tests
 ├── web/
 │   └── index.html           # Dark-mode Web Chat UI (Chat + Compare tabs)
 ├── server.py                # Local HTTP + SSE streaming server
@@ -120,6 +134,7 @@ llm_test/
    .\.venv\Scripts\python.exe -m src.train --model modern --dataset tinystories --tokenizer bpe --vocab-size 512 --max-chars 2000000 --batch-size 16 --grad-accum-steps 2 --steps 1500
    .\.venv\Scripts\python.exe -m src.sft --base checkpoints/step6_tinystories_base.pt --steps 600
    .\.venv\Scripts\python.exe -m src.dpo --sft checkpoints/step7_sft_assistant.pt --steps 120
+   .\.venv\Scripts\python.exe -m src.import_hf --repo Qwen/Qwen2.5-0.5B-Instruct --out checkpoints/step10_qwen25_05b.pt
    ```
 
 2. **Run Unit Tests**:

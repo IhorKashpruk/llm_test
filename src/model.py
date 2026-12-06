@@ -12,6 +12,26 @@ import torch.nn.functional as F
 from src.tokenizer import load_tokenizer
 
 
+def apply_repetition_penalty(
+    logits: torch.Tensor,
+    seen_ids: list[int] | set[int],
+    penalty: float = 1.0,
+) -> torch.Tensor:
+    """Discourage repeating tokens that already appeared in the prompt or output."""
+    if penalty <= 1.0 or not seen_ids:
+        return logits
+    adjusted = logits.clone()
+    vocab_size = adjusted.size(-1)
+    unique_ids = [tid for tid in set(seen_ids) if 0 <= tid < vocab_size]
+    if not unique_ids:
+        return adjusted
+    idx_tensor = torch.tensor(unique_ids, dtype=torch.long, device=adjusted.device)
+    selected = adjusted.index_select(dim=-1, index=idx_tensor)
+    penalized = torch.where(selected > 0, selected / penalty, selected * penalty)
+    adjusted[..., idx_tensor] = penalized
+    return adjusted
+
+
 def filter_logits(
     logits: torch.Tensor, top_k: int | None = None, top_p: float | None = None
 ) -> torch.Tensor:
@@ -47,6 +67,25 @@ class BaseLanguageModel(nn.Module):
             return idx[:, -self.block_size :]
         return idx
 
+    @staticmethod
+    def top_probs_from_logits(
+        last_logits: torch.Tensor,
+        temperature: float = 1.0,
+        top_k: int = 5,
+        sample_top_k: int | None = None,
+        sample_top_p: float | None = None,
+    ) -> list[tuple[int, float]]:
+        """Return the top-k (token_id, probability) predictions from final-step logits."""
+        scaled = last_logits.float() / max(temperature, 1e-5)
+        filtered = filter_logits(scaled, top_k=sample_top_k, top_p=sample_top_p)
+        probs = F.softmax(filtered, dim=-1)[0]
+        k = min(top_k, probs.numel())
+        top_probs, top_ids = torch.topk(probs, k=k)
+        return [
+            (int(token_id), float(prob))
+            for token_id, prob in zip(top_ids.tolist(), top_probs.tolist())
+        ]
+
     @torch.no_grad()
     def next_token_probs(
         self,
@@ -59,15 +98,13 @@ class BaseLanguageModel(nn.Module):
         """Return the top-k (token_id, probability) predictions for the next token."""
         idx_cond = self._crop_context(idx)
         logits, _ = self(idx_cond)
-        last_logits = logits[:, -1, :] / max(temperature, 1e-5)
-        last_logits = filter_logits(last_logits, top_k=sample_top_k, top_p=sample_top_p)
-        probs = F.softmax(last_logits, dim=-1)[0]
-        k = min(top_k, probs.numel())
-        top_probs, top_ids = torch.topk(probs, k=k)
-        return [
-            (int(token_id), float(prob))
-            for token_id, prob in zip(top_ids.tolist(), top_probs.tolist())
-        ]
+        return self.top_probs_from_logits(
+            logits[:, -1, :],
+            temperature=temperature,
+            top_k=top_k,
+            sample_top_k=sample_top_k,
+            sample_top_p=sample_top_p,
+        )
 
     @torch.no_grad()
     def generate_stream(
@@ -78,19 +115,24 @@ class BaseLanguageModel(nn.Module):
         top_k: int | None = None,
         top_p: float | None = None,
         eos_token_id: int | None = None,
+        repetition_penalty: float = 1.0,
     ) -> Iterator[int]:
         """Yield one newly sampled token ID per step for streaming responses."""
         temp = max(temperature, 1e-5)
+        seen_ids = idx[0].tolist()
         for _ in range(max_new_tokens):
             idx_cond = self._crop_context(idx)
             logits, _ = self(idx_cond)
-            last_logits = logits[:, -1, :] / temp
-            last_logits = filter_logits(last_logits, top_k=top_k, top_p=top_p)
+            last_logits = apply_repetition_penalty(
+                logits[:, -1, :], seen_ids, penalty=repetition_penalty
+            )
+            last_logits = filter_logits(last_logits / temp, top_k=top_k, top_p=top_p)
             probs = F.softmax(last_logits, dim=-1)
             idx_next = torch.multinomial(probs, num_samples=1)  # (B, 1)
             token_id = int(idx_next[0, 0].item())
             if eos_token_id is not None and token_id == eos_token_id:
                 break
+            seen_ids.append(token_id)
             idx = torch.cat((idx, idx_next), dim=1)  # (B, T+1)
             yield token_id
 
@@ -103,6 +145,7 @@ class BaseLanguageModel(nn.Module):
         top_k: int | None = None,
         top_p: float | None = None,
         eos_token_id: int | None = None,
+        repetition_penalty: float = 1.0,
     ) -> torch.Tensor:
         """Generate max_new_tokens tokens and return the full sequence tensor."""
         tokens = list(
@@ -113,6 +156,7 @@ class BaseLanguageModel(nn.Module):
                 top_k=top_k,
                 top_p=top_p,
                 eos_token_id=eos_token_id,
+                repetition_penalty=repetition_penalty,
             )
         )
         if not tokens:
@@ -397,7 +441,9 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps) * self.weight
+        x_f32 = x.float()
+        normed = x_f32 * torch.rsqrt(x_f32.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+        return normed.to(x.dtype) * self.weight
 
 
 def precompute_rope_freqs(
@@ -414,15 +460,30 @@ def precompute_rope_freqs(
     return freqs.cos(), freqs.sin()
 
 
-def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+def apply_rope(
+    x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, style: str = "interleaved"
+) -> torch.Tensor:
     """Apply rotary position embeddings to query or key tensor of shape (B, H, T, D)."""
-    x1 = x[..., 0::2]
-    x2 = x[..., 1::2]
     c = cos.to(dtype=x.dtype, device=x.device).unsqueeze(0).unsqueeze(0)
     s = sin.to(dtype=x.dtype, device=x.device).unsqueeze(0).unsqueeze(0)
+    if style == "neox":
+        half = x.size(-1) // 2
+        x1 = x[..., :half]
+        x2 = x[..., half:]
+        return torch.cat((x1 * c - x2 * s, x2 * c + x1 * s), dim=-1)
+    x1 = x[..., 0::2]
+    x2 = x[..., 1::2]
     out1 = x1 * c - x2 * s
     out2 = x1 * s + x2 * c
     return torch.stack((out1, out2), dim=-1).flatten(-2)
+
+
+def _cpu_bf16_prefill_linear(layer: nn.Linear, x: torch.Tensor) -> torch.Tensor:
+    """Use FP32 GEMM for multi-token CPU prefill on BF16 weights (much faster on AVX2 CPUs)."""
+    if x.size(1) > 1 and layer.weight.dtype == torch.bfloat16 and x.device.type == "cpu":
+        bias = layer.bias.float() if layer.bias is not None else None
+        return F.linear(x.float(), layer.weight.float(), bias).to(x.dtype)
+    return layer(x)
 
 
 class SwiGLU(nn.Module):
@@ -440,26 +501,46 @@ class SwiGLU(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.dropout(self.w_down(F.silu(self.w_gate(x)) * self.w_up(x)))
+        gate = _cpu_bf16_prefill_linear(self.w_gate, x)
+        up = _cpu_bf16_prefill_linear(self.w_up, x)
+        if x.size(1) > 1 and x.dtype == torch.bfloat16 and x.device.type == "cpu":
+            act = F.silu(gate.float()).to(x.dtype) * up
+        else:
+            act = F.silu(gate) * up
+        return self.dropout(_cpu_bf16_prefill_linear(self.w_down, act))
 
 
 class ModernCausalAttention(nn.Module):
-    """Causal multi-head attention with RoPE and sliding KV-cache support."""
+    """Causal multi-head / grouped-query attention (GQA) with RoPE and sliding KV-cache."""
 
     def __init__(
-        self, n_embd: int, n_head: int, block_size: int, dropout: float = 0.0
+        self,
+        n_embd: int,
+        n_head: int,
+        block_size: int,
+        dropout: float = 0.0,
+        n_kv_head: int | None = None,
+        rope_style: str = "interleaved",
+        qkv_bias: bool = False,
     ) -> None:
         super().__init__()
         if n_embd % n_head != 0:
             raise ValueError(f"n_embd ({n_embd}) must be divisible by n_head ({n_head})")
         self.n_embd = n_embd
         self.n_head = n_head
+        self.n_kv_head = n_head if n_kv_head is None else n_kv_head
+        if n_head % self.n_kv_head != 0:
+            raise ValueError(
+                f"n_head ({n_head}) must be divisible by n_kv_head ({self.n_kv_head})"
+            )
+        self.n_rep = n_head // self.n_kv_head
         self.head_size = n_embd // n_head
         self.block_size = block_size
+        self.rope_style = rope_style
 
-        self.query = nn.Linear(n_embd, n_embd, bias=False)
-        self.key = nn.Linear(n_embd, n_embd, bias=False)
-        self.value = nn.Linear(n_embd, n_embd, bias=False)
+        self.query = nn.Linear(n_embd, n_embd, bias=qkv_bias)
+        self.key = nn.Linear(n_embd, self.n_kv_head * self.head_size, bias=qkv_bias)
+        self.value = nn.Linear(n_embd, self.n_kv_head * self.head_size, bias=qkv_bias)
         self.proj = nn.Linear(n_embd, n_embd, bias=False)
         self.attn_dropout = nn.Dropout(dropout)
         self.resid_dropout = nn.Dropout(dropout)
@@ -475,12 +556,12 @@ class ModernCausalAttention(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None, torch.Tensor | None]:
         B, T, C = x.shape
 
-        q = self.query(x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
-        k = self.key(x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
-        v = self.value(x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
+        q = _cpu_bf16_prefill_linear(self.query, x).view(B, T, self.n_head, self.head_size).transpose(1, 2)
+        k = _cpu_bf16_prefill_linear(self.key, x).view(B, T, self.n_kv_head, self.head_size).transpose(1, 2)
+        v = _cpu_bf16_prefill_linear(self.value, x).view(B, T, self.n_kv_head, self.head_size).transpose(1, 2)
 
-        q = apply_rope(q, rope_cos, rope_sin)
-        k = apply_rope(k, rope_cos, rope_sin)
+        q = apply_rope(q, rope_cos, rope_sin, style=self.rope_style)
+        k = apply_rope(k, rope_cos, rope_sin, style=self.rope_style)
 
         if past_kv is not None:
             past_k, past_v = past_kv
@@ -491,8 +572,31 @@ class ModernCausalAttention(nn.Module):
             k = k[:, :, -self.block_size :, :]
             v = v[:, :, -self.block_size :, :]
 
+        present_kv = (k, v) if use_cache else None
+
+        use_f32_attn = T > 1 and x.dtype == torch.bfloat16 and x.device.type == "cpu"
         total_k = k.size(2)
-        scores = (q @ k.transpose(-2, -1)) * (self.head_size ** -0.5)
+        if not return_weights and not self.training and (T == 1 or total_k == T):
+            q_a = q.float() if use_f32_attn else q
+            k_a = k.float() if use_f32_attn else k
+            v_a = v.float() if use_f32_attn else v
+            out = F.scaled_dot_product_attention(
+                q_a, k_a, v_a, is_causal=(T > 1 and total_k == T), enable_gqa=(self.n_rep > 1)
+            )
+            if use_f32_attn:
+                out = out.to(x.dtype)
+            out = out.transpose(1, 2).contiguous().view(B, T, C)
+            out = self.resid_dropout(_cpu_bf16_prefill_linear(self.proj, out))
+            return out, present_kv, None
+
+        k_exp = k.repeat_interleave(self.n_rep, dim=1) if self.n_rep > 1 else k
+        v_exp = v.repeat_interleave(self.n_rep, dim=1) if self.n_rep > 1 else v
+
+        q_m = q.float() if use_f32_attn else q
+        k_m = k_exp.float() if use_f32_attn else k_exp
+        v_m = v_exp.float() if use_f32_attn else v_exp
+
+        scores = (q_m @ k_m.transpose(-2, -1)) * (self.head_size ** -0.5)
         if T > 1:
             cache_past_len = total_k - T
             q_pos = torch.arange(T, device=x.device).unsqueeze(1) + cache_past_len
@@ -500,26 +604,43 @@ class ModernCausalAttention(nn.Module):
             scores = scores.masked_fill(k_pos > q_pos, float("-inf"))
 
         weights = F.softmax(scores, dim=-1)
-        out = (self.attn_dropout(weights) @ v).transpose(1, 2).contiguous().view(B, T, C)
-        out = self.resid_dropout(self.proj(out))
+        out = self.attn_dropout(weights) @ v_m
+        if use_f32_attn:
+            out = out.to(x.dtype)
+        out = out.transpose(1, 2).contiguous().view(B, T, C)
+        out = self.resid_dropout(_cpu_bf16_prefill_linear(self.proj, out))
 
-        present_kv = (k, v) if use_cache else None
         return out, present_kv, (weights if return_weights else None)
 
 
 class ModernBlock(nn.Module):
-    """Pre-RMSNorm Transformer block with RoPE attention and SwiGLU MLP."""
+    """Pre-RMSNorm Transformer block with RoPE/GQA attention and SwiGLU MLP."""
 
     def __init__(
-        self, n_embd: int, n_head: int, block_size: int, dropout: float = 0.0
+        self,
+        n_embd: int,
+        n_head: int,
+        block_size: int,
+        dropout: float = 0.0,
+        n_kv_head: int | None = None,
+        ffn_dim: int | None = None,
+        norm_eps: float = 1e-6,
+        rope_style: str = "interleaved",
+        qkv_bias: bool = False,
     ) -> None:
         super().__init__()
-        self.norm1 = RMSNorm(n_embd)
+        self.norm1 = RMSNorm(n_embd, eps=norm_eps)
         self.attn = ModernCausalAttention(
-            n_embd=n_embd, n_head=n_head, block_size=block_size, dropout=dropout
+            n_embd=n_embd,
+            n_head=n_head,
+            block_size=block_size,
+            dropout=dropout,
+            n_kv_head=n_kv_head,
+            rope_style=rope_style,
+            qkv_bias=qkv_bias,
         )
-        self.norm2 = RMSNorm(n_embd)
-        self.ffwd = SwiGLU(n_embd=n_embd, dropout=dropout)
+        self.norm2 = RMSNorm(n_embd, eps=norm_eps)
+        self.ffwd = SwiGLU(n_embd=n_embd, hidden_dim=ffn_dim, dropout=dropout)
 
     def forward(
         self,
@@ -544,7 +665,7 @@ class ModernBlock(nn.Module):
 
 
 class ModernLLM(BaseLanguageModel):
-    """Step 5: Modern decoder-only LLM (RMSNorm, RoPE, SwiGLU, and KV Caching)."""
+    """Steps 5 & 10: Modern decoder-only LLM (RMSNorm, RoPE, GQA, SwiGLU, Weight Tying, KV Cache)."""
 
     def __init__(
         self,
@@ -555,27 +676,47 @@ class ModernLLM(BaseLanguageModel):
         block_size: int = 64,
         dropout: float = 0.1,
         rope_base: float = 10000.0,
+        n_kv_head: int | None = None,
+        ffn_dim: int | None = None,
+        norm_eps: float = 1e-6,
+        rope_style: str = "interleaved",
+        tie_embeddings: bool = False,
+        qkv_bias: bool = False,
     ) -> None:
         super().__init__()
         self.vocab_size = vocab_size
         self.n_embd = n_embd
         self.n_head = n_head
+        self.n_kv_head = n_head if n_kv_head is None else n_kv_head
         self.n_layer = n_layer
         self.block_size = block_size
         self.dropout = dropout
         self.rope_base = rope_base
+        self.ffn_dim = ffn_dim
+        self.norm_eps = norm_eps
+        self.rope_style = rope_style
+        self.tie_embeddings = tie_embeddings
+        self.qkv_bias = qkv_bias
 
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
         self.emb_dropout = nn.Dropout(dropout)
         self.blocks = nn.ModuleList(
             [
                 ModernBlock(
-                    n_embd=n_embd, n_head=n_head, block_size=block_size, dropout=dropout
+                    n_embd=n_embd,
+                    n_head=n_head,
+                    block_size=block_size,
+                    dropout=dropout,
+                    n_kv_head=self.n_kv_head,
+                    ffn_dim=ffn_dim,
+                    norm_eps=norm_eps,
+                    rope_style=rope_style,
+                    qkv_bias=qkv_bias,
                 )
                 for _ in range(n_layer)
             ]
         )
-        self.norm_f = RMSNorm(n_embd)
+        self.norm_f = RMSNorm(n_embd, eps=norm_eps)
         self.lm_head = nn.Linear(n_embd, vocab_size, bias=False)
 
         cos, sin = precompute_rope_freqs(n_embd // n_head, block_size * 2, base=rope_base)
@@ -583,6 +724,8 @@ class ModernLLM(BaseLanguageModel):
         self.register_buffer("rope_sin", sin, persistent=False)
 
         self.apply(self._init_weights)
+        if tie_embeddings:
+            self.lm_head.weight = self.token_embedding_table.weight
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:
@@ -614,9 +757,13 @@ class ModernLLM(BaseLanguageModel):
         past_kvs: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
         use_cache: bool = False,
         pos_offset: int = 0,
-    ) -> tuple[torch.Tensor, torch.Tensor | None] | tuple[
-        torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]]
-    ]:
+        return_last_attn: bool = False,
+        last_token_only: bool = False,
+    ) -> (
+        tuple[torch.Tensor, torch.Tensor | None]
+        | tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]]]
+        | tuple[torch.Tensor, torch.Tensor | None, list[tuple[torch.Tensor, torch.Tensor]], dict]
+    ):
         B, T = idx.shape
         if not use_cache and T > self.block_size:
             raise ValueError(f"Sequence length {T} exceeds block_size {self.block_size}")
@@ -625,21 +772,45 @@ class ModernLLM(BaseLanguageModel):
         x = self.emb_dropout(self.token_embedding_table(idx))
 
         present_kvs: list[tuple[torch.Tensor, torch.Tensor]] = []
+        captured_weights = None
+        last_layer_idx = self.n_layer - 1
         for i, block in enumerate(self.blocks):
             layer_past = past_kvs[i] if past_kvs is not None else None
-            x, present_kv, _ = block(
-                x, rope_cos=rope_cos, rope_sin=rope_sin, past_kv=layer_past, use_cache=use_cache
+            want_attn = use_cache and return_last_attn and i == last_layer_idx
+            x, present_kv, weights = block(
+                x,
+                rope_cos=rope_cos,
+                rope_sin=rope_sin,
+                past_kv=layer_past,
+                use_cache=use_cache,
+                return_weights=want_attn,
             )
             if use_cache and present_kv is not None:
                 present_kvs.append(present_kv)
+            if want_attn:
+                captured_weights = weights
 
-        logits = self.lm_head(self.norm_f(x))
+        if last_token_only and targets is None:
+            logits = self.lm_head(self.norm_f(x[:, -1:, :]))
+        else:
+            logits = self.lm_head(self.norm_f(x))
         loss = None
         if targets is not None:
             loss = F.cross_entropy(
                 logits.view(B * T, self.vocab_size), targets.view(B * T), ignore_index=-100
             )
 
+        if use_cache and return_last_attn:
+            assert captured_weights is not None
+            last_w = captured_weights[0, :, -1, :]
+            attn_dict = {
+                "token_ids": idx[0].tolist(),
+                "heads": [[round(float(v), 4) for v in row] for row in last_w.tolist()],
+                "avg": [round(float(v), 4) for v in last_w.mean(dim=0).tolist()],
+                "layer": last_layer_idx,
+                "n_layer": self.n_layer,
+            }
+            return logits, loss, present_kvs, attn_dict
         if use_cache:
             return logits, loss, present_kvs
         return logits, loss
@@ -684,6 +855,9 @@ class ModernLLM(BaseLanguageModel):
         top_p: float | None = None,
         use_cache: bool = True,
         eos_token_id: int | None = None,
+        repetition_penalty: float = 1.0,
+        prefilled: tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]], int] | None = None,
+        cache_out: dict | None = None,
     ) -> Iterator[int]:
         """Yield tokens using KV-cached incremental decoding (or uncached when use_cache=False)."""
         if not use_cache:
@@ -694,6 +868,7 @@ class ModernLLM(BaseLanguageModel):
                 top_k=top_k,
                 top_p=top_p,
                 eos_token_id=eos_token_id,
+                repetition_penalty=repetition_penalty,
             )
             return
 
@@ -702,17 +877,30 @@ class ModernLLM(BaseLanguageModel):
 
         temp = max(temperature, 1e-5)
         idx_cond = self._crop_context(idx)
-        logits, _, past_kvs = self(idx_cond, use_cache=True, pos_offset=0)
-        pos = idx_cond.size(1)
+        seen_ids = idx_cond[0].tolist()
+        if prefilled is not None:
+            logits, past_kvs, pos = prefilled
+        else:
+            logits, _, past_kvs = self(
+                idx_cond, use_cache=True, pos_offset=0, last_token_only=True
+            )
+            pos = idx_cond.size(1)
+        cache_ids = seen_ids[-self.block_size :] if cache_out is not None else []
+        if cache_out is not None:
+            cache_out["past_kvs"] = past_kvs
+            cache_out["token_ids"] = cache_ids
 
         for step in range(max_new_tokens):
-            last_logits = logits[:, -1, :] / temp
-            last_logits = filter_logits(last_logits, top_k=top_k, top_p=top_p)
+            last_logits = apply_repetition_penalty(
+                logits[:, -1, :].float(), seen_ids, penalty=repetition_penalty
+            )
+            last_logits = filter_logits(last_logits / temp, top_k=top_k, top_p=top_p)
             probs = F.softmax(last_logits, dim=-1)
             idx_next = torch.multinomial(probs, num_samples=1)
             token_id = int(idx_next[0, 0].item())
             if eos_token_id is not None and token_id == eos_token_id:
                 break
+            seen_ids.append(token_id)
             yield token_id
 
             if step + 1 < max_new_tokens:
@@ -720,6 +908,12 @@ class ModernLLM(BaseLanguageModel):
                     idx_next, past_kvs=past_kvs, use_cache=True, pos_offset=pos
                 )
                 pos += 1
+                if cache_out is not None:
+                    cache_ids.append(token_id)
+                    if len(cache_ids) > self.block_size:
+                        cache_ids = cache_ids[-self.block_size :]
+                    cache_out["past_kvs"] = past_kvs
+                    cache_out["token_ids"] = cache_ids
 
     @torch.no_grad()
     def generate(
@@ -731,6 +925,7 @@ class ModernLLM(BaseLanguageModel):
         top_p: float | None = None,
         use_cache: bool = True,
         eos_token_id: int | None = None,
+        repetition_penalty: float = 1.0,
     ) -> torch.Tensor:
         """Generate max_new_tokens tokens with optional KV cache and return full sequence."""
         tokens = list(
@@ -742,6 +937,7 @@ class ModernLLM(BaseLanguageModel):
                 top_p=top_p,
                 use_cache=use_cache,
                 eos_token_id=eos_token_id,
+                repetition_penalty=repetition_penalty,
             )
         )
         if not tokens:
@@ -782,26 +978,56 @@ def load_checkpoint(
             dropout=config.get("dropout", 0.0),
         )
     elif model_type == "modern":
-        model = ModernLLM(
-            vocab_size=vocab_size,
-            n_embd=config["n_embd"],
-            n_head=config["n_head"],
-            n_layer=config["n_layer"],
-            block_size=config["block_size"],
-            dropout=config.get("dropout", 0.0),
-            rope_base=config.get("rope_base", 10000.0),
+        with torch.device("meta"):
+            model = ModernLLM(
+                vocab_size=vocab_size,
+                n_embd=config["n_embd"],
+                n_head=config["n_head"],
+                n_layer=config["n_layer"],
+                block_size=config["block_size"],
+                dropout=config.get("dropout", 0.0),
+                rope_base=config.get("rope_base", 10000.0),
+                n_kv_head=config.get("n_kv_head"),
+                ffn_dim=config.get("ffn_dim"),
+                norm_eps=config.get("norm_eps", 1e-6),
+                rope_style=config.get("rope_style", "interleaved"),
+                tie_embeddings=config.get("tie_embeddings", False),
+                qkv_bias=config.get("qkv_bias", False),
+            )
+        model.load_state_dict(checkpoint["model_state_dict"], assign=True)
+        if config.get("tie_embeddings", False):
+            model.lm_head.weight = model.token_embedding_table.weight
+        cos, sin = precompute_rope_freqs(
+            model.n_embd // model.n_head,
+            model.block_size * 2,
+            base=model.rope_base,
+            device=torch.device(device),
         )
+        model.register_buffer("rope_cos", cos, persistent=False)
+        model.register_buffer("rope_sin", sin, persistent=False)
     else:
         raise ValueError(f"Unsupported model_type: {model_type}")
 
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model.to(device)
+    if model_type != "modern":
+        model.load_state_dict(checkpoint["model_state_dict"])
+    if device != "cpu":
+        model.to(device)
+    if (
+        model_type == "modern"
+        and torch.device(device).type == "cuda"
+        and model.token_embedding_table.weight.dtype == torch.bfloat16
+        and not torch.cuda.is_bf16_supported()
+    ):
+        model.half()
+        if config.get("tie_embeddings", False):
+            model.lm_head.weight = model.token_embedding_table.weight
     model.eval()
 
     meta = {
         "step_name": checkpoint.get("step_name", Path(path).stem),
         "model_type": model_type,
         "tokenizer_type": tok_state.get("type", "char"),
+        "chat_template": checkpoint.get("metrics", {}).get("chat_template", "mini"),
         "metrics": checkpoint.get("metrics", {}),
         "config": config,
         "vocab_size": vocab_size,

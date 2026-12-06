@@ -208,11 +208,62 @@ class BPETokenizer:
         )
 
 
-def load_tokenizer(state: dict) -> CharTokenizer | BPETokenizer:
-    """Restore either CharTokenizer or BPETokenizer from checkpoint metadata."""
+class HFTokenizerWrapper:
+    """Step 10: Thin wrapper around HuggingFace `tokenizers.Tokenizer` JSON for real checkpoints."""
+
+    def __init__(self, tokenizer_json: str, eos_token: str = "<|im_end|>") -> None:
+        from tokenizers import Tokenizer
+
+        self.tokenizer_json = tokenizer_json
+        self.eos_token = eos_token
+        self._tok = Tokenizer.from_str(tokenizer_json)
+        self.vocab_size = self._tok.get_vocab_size()
+
+        vocab = self._tok.get_vocab()
+        self.special_tokens: dict[str, int] = {}
+        for tok in ("<|im_start|>", "<|im_end|>", "<|endoftext|>", eos_token):
+            if tok in vocab:
+                self.special_tokens[tok] = vocab[tok]
+        if eos_token in vocab:
+            self.special_tokens["<|eos|>"] = vocab[eos_token]
+
+    def encode(self, text: str, allow_special: bool = True) -> list[int]:
+        if not text:
+            return []
+        return list(self._tok.encode(text, add_special_tokens=False).ids)
+
+    def decode(self, ids: list[int]) -> str:
+        return self._tok.decode(ids, skip_special_tokens=False)
+
+    def decode_piece(self, token_id: int) -> str:
+        piece = self._tok.id_to_token(token_id)
+        if piece is None:
+            return ""
+        # Convert common GPT-2/SmolLM byte-level space marker (Ġ) for readable inspectors.
+        return piece.replace("Ġ", " ").replace("Ċ", "\n")
+
+    def state_dict(self) -> dict:
+        return {
+            "type": "hf_json",
+            "tokenizer_json": self.tokenizer_json,
+            "eos_token": self.eos_token,
+        }
+
+    @classmethod
+    def from_state_dict(cls, state: dict) -> HFTokenizerWrapper:
+        return cls(
+            tokenizer_json=state["tokenizer_json"],
+            eos_token=state.get("eos_token", "<|im_end|>"),
+        )
+
+
+def load_tokenizer(state: dict) -> CharTokenizer | BPETokenizer | HFTokenizerWrapper:
+    """Restore CharTokenizer, BPETokenizer, or HFTokenizerWrapper from checkpoint metadata."""
     tok_type = state.get("type", "char")
     if tok_type == "char":
         return CharTokenizer.from_state_dict(state)
     if tok_type == "bpe":
         return BPETokenizer.from_state_dict(state)
+    if tok_type == "hf_json":
+        return HFTokenizerWrapper.from_state_dict(state)
     raise ValueError(f"Unsupported tokenizer type: {tok_type}")

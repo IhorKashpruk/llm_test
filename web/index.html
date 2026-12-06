@@ -825,7 +825,7 @@
     <aside class="sidebar" aria-label="Model controls and inspector">
       <div class="brand">
         <h1>Mini-LLM</h1>
-        <span class="badge">Steps 1–9</span>
+        <span class="badge">Steps 1–10</span>
       </div>
 
       <section class="panel">
@@ -839,11 +839,11 @@
         </div>
         <div class="stats-grid" id="model-stats">
           <div class="stat-box">
-            <div class="stat-label">Train Loss</div>
+            <div class="stat-label" id="stat-train-label">Train Loss</div>
             <div class="stat-val" id="stat-train-loss">-</div>
           </div>
           <div class="stat-box">
-            <div class="stat-label">Val Loss</div>
+            <div class="stat-label" id="stat-val-label">Val Loss</div>
             <div class="stat-val" id="stat-val-loss">-</div>
           </div>
           <div class="stat-box">
@@ -899,6 +899,13 @@
             <span class="field-value" id="top-p-val">0.90</span>
           </div>
           <input type="range" id="top-p" min="0.1" max="1.0" step="0.05" value="0.9">
+        </div>
+        <div class="field">
+          <div class="field-row">
+            <label for="rep-penalty">Repetition Penalty</label>
+            <span class="field-value" id="rep-penalty-val">1.00</span>
+          </div>
+          <input type="range" id="rep-penalty" min="1.0" max="1.5" step="0.05" value="1.0">
         </div>
         <div class="field">
           <div class="field-row">
@@ -1007,7 +1014,9 @@
   <script>
     const modelSelect = document.getElementById('model-select');
     const refreshModelsBtn = document.getElementById('refresh-models');
+    const statTrainLabel = document.getElementById('stat-train-label');
     const statTrainLoss = document.getElementById('stat-train-loss');
+    const statValLabel = document.getElementById('stat-val-label');
     const statValLoss = document.getElementById('stat-val-loss');
     const statPplLabel = document.getElementById('stat-ppl-label');
     const statValPpl = document.getElementById('stat-val-ppl');
@@ -1025,6 +1034,8 @@
     const topKVal = document.getElementById('top-k-val');
     const topPInput = document.getElementById('top-p');
     const topPVal = document.getElementById('top-p-val');
+    const repPenaltyInput = document.getElementById('rep-penalty');
+    const repPenaltyVal = document.getElementById('rep-penalty-val');
     const maxTokensInput = document.getElementById('max-tokens');
     const maxTokensVal = document.getElementById('max-tokens-val');
     const clearChatBtn = document.getElementById('clear-chat');
@@ -1111,6 +1122,11 @@
       syncRangeFallback(topPInput);
     });
 
+    repPenaltyInput.addEventListener('input', () => {
+      repPenaltyVal.textContent = Number(repPenaltyInput.value).toFixed(2);
+      syncRangeFallback(repPenaltyInput);
+    });
+
     maxTokensInput.addEventListener('input', () => {
       maxTokensVal.textContent = maxTokensInput.value;
       syncRangeFallback(maxTokensInput);
@@ -1119,6 +1135,7 @@
     syncRangeFallback(tempInput);
     syncRangeFallback(topKInput);
     syncRangeFallback(topPInput);
+    syncRangeFallback(repPenaltyInput);
     syncRangeFallback(maxTokensInput);
 
     function updateContextMeter(info) {
@@ -1144,12 +1161,25 @@
         return;
       }
       const metrics = selected.metrics || {};
-      statTrainLoss.textContent = metrics.train_loss ?? '-';
-      statValLoss.textContent = metrics.val_loss ?? '-';
-      if (selected.stage === 'dpo') {
+      if (selected.stage === 'instruct') {
+        statTrainLabel.textContent = 'Params';
+        statTrainLoss.textContent = metrics.params ? `${Math.round(metrics.params / 1e6)}M` : '-';
+        statValLabel.textContent = 'GQA';
+        statValLoss.textContent = metrics.n_head && metrics.n_kv_head ? `${metrics.n_head}Q/${metrics.n_kv_head}KV` : '-';
+        statPplLabel.textContent = 'Template';
+        statValPpl.textContent = selected.chat_template || 'chatml';
+      } else if (selected.stage === 'dpo') {
+        statTrainLabel.textContent = 'Train Loss';
+        statTrainLoss.textContent = metrics.train_loss ?? '-';
+        statValLabel.textContent = 'Val Loss';
+        statValLoss.textContent = metrics.val_loss ?? '-';
         statPplLabel.textContent = 'Pref Acc';
         statValPpl.textContent = metrics.val_acc != null ? `${Math.round(metrics.val_acc * 100)}%` : '-';
       } else {
+        statTrainLabel.textContent = 'Train Loss';
+        statTrainLoss.textContent = metrics.train_loss ?? '-';
+        statValLabel.textContent = 'Val Loss';
+        statValLoss.textContent = metrics.val_loss ?? '-';
         statPplLabel.textContent = 'Val PPL';
         statValPpl.textContent = metrics.val_ppl ?? '-';
       }
@@ -1157,7 +1187,13 @@
       statSteps.textContent = metrics.steps ?? '-';
       updateContextMeter({ block_size: selected.block_size || 64, prompt_tokens: 0, turns_kept: 0, turns_dropped: 0 });
 
-      if (selected.stage === 'dpo') {
+      if (selected.stage === 'instruct') {
+        const m = selected.metrics || {};
+        const pM = m.params ? `${Math.round(m.params / 1e6)}M` : 'open';
+        const gqa = (m.n_head && m.n_kv_head) ? `GQA (${m.n_head}Q/${m.n_kv_head}KV heads)` : 'GQA';
+        const safeName = (selected.name || 'Step 10 Instruct').replace(/</g, '&lt;');
+        bannerText.innerHTML = `<strong>${safeName}</strong> — ${pM} params with ${gqa}, NeoX RoPE, SwiGLU, Weight Tying, and KV cache.`;
+      } else if (selected.stage === 'dpo') {
         bannerText.innerHTML = '<strong>Step 8 DPO Assistant (Multi-turn Chat mode)</strong> — aligned via Direct Preference Optimization on <code>(chosen, rejected)</code> pairs.';
       } else if (selected.chat_mode) {
         bannerText.innerHTML = '<strong>Step 7 SFT Assistant (Multi-turn Chat mode)</strong> — fine-tuned with <code>&lt;|user|&gt;</code> / <code>&lt;|assistant|&gt;</code> templates and assistant-only loss masking.';
@@ -1182,7 +1218,7 @@
       );
       compareChecklist.innerHTML = '';
 
-      const defaultIds = new Set(['step8_dpo_assistant.pt', 'step7_sft_assistant.pt', 'step6_tinystories_base.pt']);
+      const defaultIds = new Set(['step10_qwen25_05b.pt', 'step8_dpo_assistant.pt', 'step6_tinystories_base.pt']);
       modelsCache.forEach((m, idx) => {
         const label = document.createElement('label');
         label.className = 'compare-check';
@@ -1457,6 +1493,7 @@
             temperature: Number(tempInput.value),
             top_k: Number(topKInput.value) || null,
             top_p: Number(topPInput.value),
+            repetition_penalty: Number(repPenaltyInput.value),
           }),
           signal: abortController.signal,
         });
@@ -1553,6 +1590,7 @@
             temperature: Number(tempInput.value),
             top_k: Number(topKInput.value) || null,
             top_p: Number(topPInput.value),
+            repetition_penalty: Number(repPenaltyInput.value),
           }),
         });
         const data = await res.json();

@@ -7,8 +7,10 @@ import codecs
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -25,6 +27,71 @@ class ModelRegistry:
         self.checkpoints_dir = checkpoints_dir
         self.device = device
         self._cache: dict[str, tuple[float, object, object, dict]] = {}
+        self._meta_cache: dict[str, tuple[float, dict]] = {}
+        self._load_lock = threading.Lock()
+        self._prefix_lock = threading.Lock()
+        self._prefix_cache: tuple[str, list[int], list[tuple[torch.Tensor, torch.Tensor]]] | None = (
+            None
+        )
+
+    def get_metadata(self, model_id: str) -> dict:
+        """Read lightweight checkpoint metadata lazily without instantiating the model."""
+        safe_name = Path(model_id).name
+        if safe_name != model_id or not safe_name.endswith(".pt"):
+            raise ValueError(f"Invalid model id: {model_id}")
+
+        path = self.checkpoints_dir / safe_name
+        if not path.is_file():
+            raise FileNotFoundError(f"Checkpoint not found: {safe_name}")
+
+        mtime = path.stat().st_mtime
+        cached_model = self._cache.get(safe_name)
+        if cached_model is not None and cached_model[0] == mtime:
+            meta = cached_model[3]
+            return self._format_model_entry(safe_name, meta)
+
+        cached_meta = self._meta_cache.get(safe_name)
+        if cached_meta is not None and cached_meta[0] == mtime:
+            return cached_meta[1]
+
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+        tok_state = checkpoint.get("tokenizer", {})
+        config = checkpoint.get("config", {})
+        vocab_size = config.get("vocab_size")
+        if vocab_size is None:
+            chars = tok_state.get("chars")
+            if isinstance(chars, list):
+                vocab_size = len(chars)
+            else:
+                vocab_size = 0
+        meta = {
+            "step_name": checkpoint.get("step_name", path.stem),
+            "model_type": checkpoint.get("model_type", "bigram"),
+            "tokenizer_type": tok_state.get("type", "char"),
+            "chat_template": checkpoint.get("metrics", {}).get("chat_template", "mini"),
+            "metrics": checkpoint.get("metrics", {}),
+            "config": config,
+            "vocab_size": int(vocab_size),
+        }
+        del checkpoint
+        entry = self._format_model_entry(safe_name, meta)
+        self._meta_cache[safe_name] = (mtime, entry)
+        return entry
+
+    @staticmethod
+    def _format_model_entry(model_id: str, meta: dict) -> dict:
+        return {
+            "id": model_id,
+            "name": meta["step_name"],
+            "model_type": meta["model_type"],
+            "tokenizer_type": meta.get("tokenizer_type", "char"),
+            "stage": meta.get("metrics", {}).get("stage", "pretrain"),
+            "chat_mode": bool(meta.get("metrics", {}).get("chat_mode", False)),
+            "chat_template": meta.get("metrics", {}).get("chat_template", "mini"),
+            "block_size": int(meta.get("config", {}).get("block_size") or 1),
+            "metrics": meta["metrics"],
+            "vocab_size": meta["vocab_size"],
+        }
 
     def list_models(self) -> list[dict]:
         """Scan checkpoints/*.pt and return metadata for the Web UI selector."""
@@ -34,7 +101,7 @@ class ModelRegistry:
         models: list[dict] = []
         for path in sorted(self.checkpoints_dir.glob("*.pt")):
             try:
-                _, _, meta = self.get_model(path.name)
+                models.append(self.get_metadata(path.name))
             except Exception as exc:  # noqa: BLE001 - surface corrupt/incompatible checkpoints safely
                 models.append(
                     {
@@ -47,20 +114,6 @@ class ModelRegistry:
                     }
                 )
                 continue
-
-            models.append(
-                {
-                    "id": path.name,
-                    "name": meta["step_name"],
-                    "model_type": meta["model_type"],
-                    "tokenizer_type": meta.get("tokenizer_type", "char"),
-                    "stage": meta.get("metrics", {}).get("stage", "pretrain"),
-                    "chat_mode": bool(meta.get("metrics", {}).get("chat_mode", False)),
-                    "block_size": int(meta.get("config", {}).get("block_size") or 1),
-                    "metrics": meta["metrics"],
-                    "vocab_size": meta["vocab_size"],
-                }
-            )
 
         # Show trained models first, ordered from newest step to oldest.
         def _sort_key(item: dict) -> tuple[bool, int, str]:
@@ -87,9 +140,57 @@ class ModelRegistry:
         if cached is not None and cached[0] == mtime:
             return cached[1], cached[2], cached[3]
 
-        model, tokenizer, meta = load_checkpoint(path, device=self.device)
-        self._cache[safe_name] = (mtime, model, tokenizer, meta)
-        return model, tokenizer, meta
+        with self._load_lock:
+            cached = self._cache.get(safe_name)
+            if cached is not None and cached[0] == mtime:
+                return cached[1], cached[2], cached[3]
+            model, tokenizer, meta = load_checkpoint(path, device=self.device)
+            self._cache[safe_name] = (mtime, model, tokenizer, meta)
+            return model, tokenizer, meta
+
+    def get_prefix_cache(
+        self, model_id: str, token_ids: list[int]
+    ) -> tuple[int, list[tuple[torch.Tensor, torch.Tensor]] | None]:
+        """Return reusable prefix KV tensors matching the start of token_ids."""
+        with self._prefix_lock:
+            if self._prefix_cache is None or self._prefix_cache[0] != model_id:
+                return 0, None
+            _, cached_ids, cached_kvs = self._prefix_cache
+            limit = min(len(cached_ids), max(0, len(token_ids) - 1))
+            common = 0
+            while common < limit and cached_ids[common] == token_ids[common]:
+                common += 1
+            if common == 0:
+                return 0, None
+            reused = [
+                (k[:, :, :common, :].clone(), v[:, :, :common, :].clone())
+                for k, v in cached_kvs
+            ]
+            return common, reused
+
+    def set_prefix_cache(
+        self,
+        model_id: str,
+        token_ids: list[int],
+        past_kvs: list[tuple[torch.Tensor, torch.Tensor]],
+    ) -> None:
+        """Store the latest KV cache alongside its exact token ID sequence."""
+        if not past_kvs:
+            return
+        kv_len = past_kvs[0][0].size(2)
+        if len(token_ids) != kv_len:
+            return
+        with self._prefix_lock:
+            self._prefix_cache = (model_id, list(token_ids), past_kvs)
+
+    def prewarm_default_model(self) -> None:
+        """Load the top-ranked model in a background thread so the first message is instant."""
+        try:
+            models = self.list_models()
+            if models and "error" not in models[0]:
+                self.get_model(models[0]["id"])
+        except Exception as exc:  # noqa: BLE001
+            print(f"[server] Pre-warm skipped: {exc}", flush=True)
 
 
 def format_token_display(token: str) -> str:
@@ -182,6 +283,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             top_k = int(raw_top_k) if raw_top_k is not None and int(raw_top_k) > 0 else None
             raw_top_p = req.get("top_p")
             top_p = float(raw_top_p) if raw_top_p is not None and 0.0 < float(raw_top_p) < 1.0 else None
+            rep_penalty = max(1.0, min(float(req.get("repetition_penalty", 1.0)), 2.0))
 
             try:
                 model, tokenizer, meta = registry.get_model(model_id)
@@ -191,6 +293,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
 
             block_size = int(meta.get("config", {}).get("block_size") or 1)
             is_chat_mode = bool(meta.get("metrics", {}).get("chat_mode", False))
+            chat_template = meta.get("metrics", {}).get("chat_template", "mini")
             if is_chat_mode:
                 system_prompt = str(req.get("system_prompt") or DEFAULT_SYSTEM_PROMPT)
                 history = (
@@ -199,7 +302,11 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                     else [{"role": "user", "content": prompt}]
                 )
                 prompt_ids, context_info = build_chat_prompt_ids(
-                    history, system_prompt, tokenizer, block_size=block_size
+                    history,
+                    system_prompt,
+                    tokenizer,
+                    block_size=block_size,
+                    chat_template=chat_template,
                 )
             else:
                 prompt_ids = tokenizer.encode(prompt)
@@ -214,13 +321,49 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                 }
 
             idx = torch.tensor([prompt_ids], dtype=torch.long, device=registry.device)
-            top_probs = model.next_token_probs(
-                idx, temperature=temperature, top_k=5, sample_top_k=top_k, sample_top_p=top_p
-            )
+            prefilled_state = None
+            full_ids: list[int] = []
+            kv_out: dict | None = None
+            if meta.get("model_type") == "modern":
+                idx_cond = model._crop_context(idx)
+                full_ids = idx_cond[0].tolist()
+                common_len, reused_kvs = registry.get_prefix_cache(model_id, full_ids)
+                with torch.no_grad():
+                    prefill_logits, _, past_kvs, attn = model(
+                        idx_cond[:, common_len:],
+                        past_kvs=reused_kvs,
+                        use_cache=True,
+                        pos_offset=common_len,
+                        return_last_attn=True,
+                        last_token_only=True,
+                    )
+                attn["token_ids"] = full_ids
+                top_probs = model.top_probs_from_logits(
+                    prefill_logits[:, -1, :],
+                    temperature=temperature,
+                    top_k=5,
+                    sample_top_k=top_k,
+                    sample_top_p=top_p,
+                )
+                prefilled_state = (prefill_logits, past_kvs, len(full_ids))
+                kv_out = {}
+            else:
+                top_probs = model.next_token_probs(
+                    idx, temperature=temperature, top_k=5, sample_top_k=top_k, sample_top_p=top_p
+                )
+                attn = model.attention_weights(idx) if hasattr(model, "attention_weights") else None
+
+            def _inspector_display(tid: int) -> tuple[str, str]:
+                if hasattr(tokenizer, "decode_piece"):
+                    raw_p = tokenizer.decode_piece(tid)
+                else:
+                    raw_p = tokenizer.decode([tid])
+                return raw_p, format_token_display(raw_p)
+
             top_tokens = [
                 {
-                    "token": tokenizer.decode([token_id]),
-                    "display": format_token_display(tokenizer.decode([token_id])),
+                    "token": _inspector_display(token_id)[0],
+                    "display": _inspector_display(token_id)[1],
                     "prob": round(prob, 4),
                 }
                 for token_id, prob in top_probs
@@ -236,9 +379,8 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             if not self._send_sse("probs", {"top_tokens": top_tokens}):
                 return
 
-            if hasattr(model, "attention_weights"):
-                attn = model.attention_weights(idx)
-                raw_tokens = [tokenizer.decode([tid]) for tid in attn["token_ids"]]
+            if attn is not None:
+                raw_tokens = [_inspector_display(tid)[0] for tid in attn["token_ids"]]
                 display_tokens = [format_token_display(tok) for tok in raw_tokens]
                 attn_payload = {
                     "supported": True,
@@ -260,39 +402,61 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
 
             utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             has_token_bytes = hasattr(tokenizer, "token_bytes")
+            is_hf_tok = meta.get("tokenizer_type") == "hf_json"
 
             tokens_generated = 0
             decode_elapsed = 0.0
+            generated_ids: list[int] = []
+            emitted_text = ""
             eos_id = getattr(tokenizer, "special_tokens", {}).get("<|eos|>")
-            stream = model.generate_stream(
-                idx,
-                max_new_tokens=max_tokens,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-                eos_token_id=eos_id,
-            )
+            gen_kwargs = {
+                "max_new_tokens": max_tokens,
+                "temperature": temperature,
+                "top_k": top_k,
+                "top_p": top_p,
+                "eos_token_id": eos_id,
+                "repetition_penalty": rep_penalty,
+            }
+            if prefilled_state is not None:
+                gen_kwargs["prefilled"] = prefilled_state
+                gen_kwargs["cache_out"] = kv_out
+            stream = model.generate_stream(idx, **gen_kwargs)
             while True:
                 t0 = time.perf_counter()
                 try:
                     token_id = next(stream)
                 except StopIteration:
                     break
-                decode_elapsed += time.perf_counter() - t0
+                step_dt = time.perf_counter() - t0
+                decode_elapsed += step_dt
 
-                if has_token_bytes:
-                    piece = utf8_decoder.decode(tokenizer.token_bytes(token_id), final=False)
+                if is_hf_tok:
+                    generated_ids.append(token_id)
+                    full_text = tokenizer.decode(generated_ids)
+                    piece = full_text[len(emitted_text) :]
+                    emitted_text = full_text
                 else:
-                    piece = tokenizer.decode([token_id])
+                    if kv_out is not None:
+                        generated_ids.append(token_id)
+                    if has_token_bytes:
+                        piece = utf8_decoder.decode(tokenizer.token_bytes(token_id), final=False)
+                    else:
+                        piece = tokenizer.decode([token_id])
                 if piece and not self._send_sse("token", {"text": piece}):
                     return
                 tokens_generated += 1
-                time.sleep(0.012)
+                if step_dt < 0.012:
+                    time.sleep(0.012 - step_dt)
 
             if has_token_bytes:
                 tail = utf8_decoder.decode(b"", final=True)
                 if tail and not self._send_sse("token", {"text": tail}):
                     return
+
+            if kv_out and kv_out.get("past_kvs") is not None:
+                registry.set_prefix_cache(
+                    model_id, kv_out.get("token_ids", []), kv_out["past_kvs"]
+                )
 
             tokens_per_sec = round(tokens_generated / max(decode_elapsed, 1e-6), 1)
             self._send_sse(
@@ -319,6 +483,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
             top_k = int(raw_top_k) if raw_top_k is not None and int(raw_top_k) > 0 else None
             raw_top_p = req.get("top_p")
             top_p = float(raw_top_p) if raw_top_p is not None and 0.0 < float(raw_top_p) < 1.0 else None
+            rep_penalty = max(1.0, min(float(req.get("repetition_penalty", 1.0)), 2.0))
 
             results: list[dict] = []
             for mid in [str(m).strip() for m in model_ids[:4]]:
@@ -330,12 +495,14 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
 
                 block_size = int(meta.get("config", {}).get("block_size") or 1)
                 is_chat_mode = bool(meta.get("metrics", {}).get("chat_mode", False))
+                chat_template = meta.get("metrics", {}).get("chat_template", "mini")
                 if is_chat_mode:
                     prompt_ids, _ = build_chat_prompt_ids(
                         [{"role": "user", "content": prompt}],
                         system_prompt,
                         tokenizer,
                         block_size=block_size,
+                        chat_template=chat_template,
                     )
                 else:
                     prompt_ids = tokenizer.encode(prompt) or [0]
@@ -351,6 +518,7 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
                         top_k=top_k,
                         top_p=top_p,
                         eos_token_id=eos_id,
+                        repetition_penalty=rep_penalty,
                     )
                 )
                 elapsed = max(time.perf_counter() - t0, 1e-6)
@@ -374,18 +542,39 @@ def make_handler(registry: ModelRegistry, web_dir: Path) -> type[BaseHTTPRequest
     return ChatRequestHandler
 
 
+def resolve_device(requested: str) -> str:
+    """Resolve 'auto', 'cpu', or 'cuda' into a concrete torch device string."""
+    req = requested.strip().lower()
+    if req == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    if req == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA requested but not available")
+        return "cuda"
+    if req == "cpu":
+        return "cpu"
+    raise ValueError(f"Unsupported device: {requested}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Serve the Mini-LLM Web Chat UI")
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--checkpoints", type=Path, default=Path("checkpoints"))
     parser.add_argument("--web-dir", type=Path, default=Path("web"))
+    parser.add_argument("--threads", type=int, default=(os.cpu_count() or 6))
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     args = parser.parse_args()
 
-    registry = ModelRegistry(checkpoints_dir=args.checkpoints, device="cpu")
+    if args.threads > 0:
+        torch.set_num_threads(args.threads)
+
+    device = resolve_device(args.device)
+    registry = ModelRegistry(checkpoints_dir=args.checkpoints, device=device)
     handler = make_handler(registry=registry, web_dir=args.web_dir)
     server = ThreadingHTTPServer((args.host, args.port), handler)
-    print(f"Mini-LLM Web UI running at http://{args.host}:{args.port}", flush=True)
+    threading.Thread(target=registry.prewarm_default_model, daemon=True).start()
+    print(f"Mini-LLM Web UI running at http://{args.host}:{args.port} (device={device})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
